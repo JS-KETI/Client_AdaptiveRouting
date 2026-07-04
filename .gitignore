@@ -10,3 +10,10 @@ build/
 .cxx
 local.properties
 *.hprof
+
+# 환경 변수·로컬 세션 파일 — 커밋 금지
+.env
+.env.*
+*.env
+env/
+.claude/

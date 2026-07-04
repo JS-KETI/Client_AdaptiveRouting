@@ -63,6 +63,9 @@ class RoutingDecisionAdapter(
     private val estimatorOnSwitched: (Long) -> Unit,
     private val config: FsmConfig = FsmConfig(),
     private val switchExecutor: (SwitchDecision) -> Boolean = { true },
+    // 진단 로깅 훅(지침 §2): 새로 추가된 DecisionEvent 를 파일 로거로 방출. 기존 링버퍼(StateFlow)는 유지하고
+    // **추가만** 한다(침습 최소). null=미배선. FSM 전용 스레드에서 호출되므로 로거는 스레드 안전해야 함(DiagLogger 는 큐잉).
+    private val onDecisionEvent: ((dev.jsketi.adaptiverouting.domain.usecase.DecisionEvent) -> Unit)? = null,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     // FSM 전용 단일 스레드 디스패처(Estimator confined 와 분리 — 전환 대기가 Estimator 를 굶지 않게, §3).
     // 테스트는 Unconfined 등으로 주입 가능. 기본은 병렬도 1의 Default(직렬 tick 보장).
@@ -181,9 +184,25 @@ class RoutingDecisionAdapter(
         }
     }
 
+    // 진단 로거로 마지막에 방출한 이벤트 참조(FSM 전용 스레드에서만 접근 — publish 는 tick/setMode 콜백 모두 그 스코프).
+    // 인덱스가 아니라 **객체 동일성**으로 추적한다: 코어 이벤트 링버퍼는 200 캡에서 앞이 잘려나가 size 가 정체하므로
+    // size 비교로는 캡 이후 새 이벤트를 놓친다. 링버퍼가 같은 인스턴스를 보관하므로(===) 마지막 방출본 뒤부터 emit.
+    private var lastDiagEvent: dev.jsketi.adaptiverouting.domain.usecase.DecisionEvent? = null
+
     private fun publish() {
         _state.value = engine.state()
-        _log.value = engine.eventLog()
+        val log = engine.eventLog()
+        _log.value = log
+        val sink = onDecisionEvent
+        if (sink != null && log.isNotEmpty()) {
+            // 마지막 방출본의 위치를 뒤에서 찾아 그 다음부터 방출(못 찾으면=캡으로 밀려남 → 현재 로그 전부 신규).
+            val startIdx = lastDiagEvent?.let { last ->
+                val idx = log.indexOfLast { it === last }
+                if (idx >= 0) idx + 1 else 0
+            } ?: 0
+            for (i in startIdx until log.size) sink(log[i])
+            lastDiagEvent = log.last()
+        }
     }
 
     companion object {

@@ -1,9 +1,11 @@
 package dev.jsketi.adaptiverouting
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -27,16 +30,22 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.jsketi.adaptiverouting.data.log.LogExporter
 import dev.jsketi.adaptiverouting.data.network.CellSignal
 import dev.jsketi.adaptiverouting.domain.model.DetectorLevel
 import dev.jsketi.adaptiverouting.domain.model.NetworkPath
@@ -46,6 +55,9 @@ import dev.jsketi.adaptiverouting.domain.usecase.FsmState
 import dev.jsketi.adaptiverouting.service.RoutingForegroundService
 import dev.jsketi.adaptiverouting.ui.theme.AdaptiveRoutingTheme
 import dev.jsketi.adaptiverouting.vm.MainViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -81,6 +93,8 @@ class MainActivity : ComponentActivity() {
                 val reapplyStorm by vm.reapplyStorm.collectAsState()
                 val realSwitchEnabled by vm.realSwitchEnabled.collectAsState()
                 val conntrackAvailable by vm.conntrackAvailable.collectAsState()
+                val diagVerbose by vm.diagVerbose.collectAsState()
+                val diagLogBytes by vm.diagLogBytes.collectAsState()
                 Scaffold(modifier = Modifier.fillMaxSize()) { padding ->
                     MainScreen(
                         running = running,
@@ -97,6 +111,8 @@ class MainActivity : ComponentActivity() {
                         reapplyStorm = reapplyStorm,
                         realSwitchEnabled = realSwitchEnabled,
                         conntrackAvailable = conntrackAvailable,
+                        diagVerbose = diagVerbose,
+                        diagLogBytes = diagLogBytes,
                         onStart = { RoutingForegroundService.start(this) },
                         onStop = { RoutingForegroundService.stop(this) },
                         onSetMode = { manualPath ->
@@ -106,6 +122,10 @@ class MainActivity : ComponentActivity() {
                             RoutingForegroundService.setRealSwitch(this, enabled)
                         },
                         onTeardown = { RoutingForegroundService.requestTeardown(this) },
+                        onSetVerbose = { enabled -> RoutingForegroundService.setVerbose(this, enabled) },
+                        onExportZip = { exportAndShare(isCsv = false) },
+                        onExportCsv = { exportAndShare(isCsv = true) },
+                        onClearLogs = { clearLogsAndRefresh() },
                         modifier = Modifier.padding(padding),
                     )
                 }
@@ -137,6 +157,35 @@ class MainActivity : ComponentActivity() {
             cellPermissionLauncher.launch(missing.toTypedArray())
         }
     }
+
+    /**
+     * 진단 로그 내보내기(지침 §3). I/O(zip/CSV 생성)는 백그라운드에서 수행하고, 완료 시 공유 시트를 띄운다.
+     * DiagLogger 인스턴스는 서비스 내부이므로 여기서는 null 을 넘긴다 — LogExporter 가 파일시스템만으로
+     * 처리하되, 최신 버퍼 반영을 위해 서비스가 5s 주기 flush 를 이미 수행한다(내보내기 정확도는 tick 단위로 충분).
+     */
+    private fun exportAndShare(isCsv: Boolean) {
+        lifecycleScope.launch {
+            val intent = withContext(Dispatchers.IO) {
+                if (isCsv) LogExporter.exportCsv(this@MainActivity, null)
+                else LogExporter.exportZip(this@MainActivity, null)
+            }
+            if (intent != null) {
+                startActivity(Intent.createChooser(intent, "진단 로그 공유"))
+            } else {
+                Toast.makeText(this@MainActivity, "내보낼 로그가 없거나 생성에 실패했습니다.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    /** 로그 지우기(지침 §3). 백그라운드 삭제 후 사용량 갱신·토스트. */
+    private fun clearLogsAndRefresh() {
+        lifecycleScope.launch {
+            val n = withContext(Dispatchers.IO) { LogExporter.clearLogs(this@MainActivity) }
+            val bytes = withContext(Dispatchers.IO) { LogExporter.currentSizeBytes(this@MainActivity) }
+            dev.jsketi.adaptiverouting.service.DetectionState.updateDiagLogBytes(bytes)
+            Toast.makeText(this@MainActivity, "로그 $n 개 파일을 지웠습니다.", Toast.LENGTH_SHORT).show()
+        }
+    }
 }
 
 @Composable
@@ -155,11 +204,17 @@ private fun MainScreen(
     reapplyStorm: Boolean,
     realSwitchEnabled: Boolean,
     conntrackAvailable: Boolean,
+    diagVerbose: Boolean,
+    diagLogBytes: Long,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onSetMode: (NetworkPath?) -> Unit,   // null=AUTO, WIFI/CELLULAR=MANUAL 고정
     onSetRealSwitch: (Boolean) -> Unit,  // 실전환(root) 토글
     onTeardown: () -> Unit,              // 원복(전체 규칙 해제)
+    onSetVerbose: (Boolean) -> Unit,     // 진단 verbose 토글
+    onExportZip: () -> Unit,             // 로그 내보내기(zip)
+    onExportCsv: () -> Unit,             // CSV 내보내기(튜닝용)
+    onClearLogs: () -> Unit,             // 로그 지우기
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -233,6 +288,96 @@ private fun MainScreen(
 
         // 전환 로그 리스트 (산출물 A §11 — dryRun 결정 이력, 간단 리스트).
         DecisionLogCard(decisionLog)
+
+        Spacer(Modifier.height(12.dp))
+
+        // 진단 카드 (지침 §3 — verbose 토글 + 내보내기·CSV·지우기 버튼 + 사용량 표시). 설정성 항목이므로 하단.
+        DiagCard(
+            diagVerbose = diagVerbose,
+            diagLogBytes = diagLogBytes,
+            onSetVerbose = onSetVerbose,
+            onExportZip = onExportZip,
+            onExportCsv = onExportCsv,
+            onClearLogs = onClearLogs,
+        )
+    }
+}
+
+/**
+ * 진단 카드 (지침 §3).
+ *
+ * - verbose 토글: ON 시 매 tick SAMPLE + SHELL stdout 전문(디버깅 정밀도↑, 로그량↑).
+ * - "로그 내보내기": diag 로그 + logcat + 기기정보 zip → 공유 시트.
+ * - "CSV 내보내기(튜닝용)": SAMPLE → 재생 하니스 CSV → 공유 시트.
+ * - "로그 지우기": 확인 다이얼로그 후 삭제.
+ * - 사용량(현재 로그 크기) 표시.
+ */
+@Composable
+private fun DiagCard(
+    diagVerbose: Boolean,
+    diagLogBytes: Long,
+    onSetVerbose: (Boolean) -> Unit,
+    onExportZip: () -> Unit,
+    onExportCsv: () -> Unit,
+    onClearLogs: () -> Unit,
+) {
+    var showClearConfirm by remember { mutableStateOf(false) }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text("진단", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+
+            MonoRow("로그 크기", LogExporter.humanSize(diagLogBytes))
+
+            Spacer(Modifier.height(8.dp))
+
+            // verbose 토글.
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(text = "상세 로깅(verbose)", style = MaterialTheme.typography.bodyMedium)
+                Switch(checked = diagVerbose, onCheckedChange = { onSetVerbose(it) })
+            }
+            Text(
+                text = if (diagVerbose) {
+                    "매 tick 샘플 + 셸 출력 전문을 기록합니다 (로그량 증가)."
+                } else {
+                    "평시 — 2초마다 샘플 1건, 셸 출력은 2KB 절단."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            // 버튼 3개.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onExportZip) { Text("로그 내보내기") }
+                OutlinedButton(onClick = onExportCsv) { Text("CSV 내보내기") }
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = { showClearConfirm = true }) { Text("로그 지우기") }
+        }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("로그 지우기") },
+            text = { Text("저장된 진단 로그를 모두 삭제합니다. 되돌릴 수 없습니다.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearConfirm = false
+                    onClearLogs()
+                }) { Text("삭제") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) { Text("취소") }
+            },
+        )
     }
 }
 

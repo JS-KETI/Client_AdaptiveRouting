@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  진단 로그 내보내기 공유 경로 (지침 §3).
+  LogExporter 가 cacheDir/export 에 zip·CSV 를 생성해 ${applicationId}.fileprovider 로 공유한다.
+-->
+<paths>
+    <cache-path name="export" path="export/" />
+</paths>

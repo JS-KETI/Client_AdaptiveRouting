@@ -83,6 +83,16 @@ object DetectionState {
     /** conntrack 바이너리 존재(§7.7·F11). false → flush 생략 모드(UI 진단 표시). */
     val conntrackAvailable: StateFlow<Boolean> = _conntrackAvailable.asStateFlow()
 
+    // ── 진단 로깅 (지침: 진단 로거 verbose 토글 + 로그 사용량 표시) ──
+
+    private val _diagVerbose = MutableStateFlow(false)
+    /** 진단 로거 verbose 토글. ON → 매 tick SAMPLE + SHELL stdout 전문. 서비스 재기동 간 유지(사용자 설정). */
+    val diagVerbose: StateFlow<Boolean> = _diagVerbose.asStateFlow()
+
+    private val _diagLogBytes = MutableStateFlow(0L)
+    /** 현재 진단 로그 총 바이트(UI 사용량 표시). */
+    val diagLogBytes: StateFlow<Long> = _diagLogBytes.asStateFlow()
+
     fun setRunning(v: Boolean) { _running.value = v }
     fun updateQuality(v: Map<NetworkPath, PathQuality>) { _quality.value = v }
     fun updateOsDefaultPath(v: NetworkPath?) { _osDefaultPath.value = v }
@@ -100,6 +110,8 @@ object DetectionState {
     fun updateReapplyStorm(v: Boolean) { _reapplyStorm.value = v }
     fun updateRealSwitchEnabled(v: Boolean) { _realSwitchEnabled.value = v }
     fun updateConntrackAvailable(v: Boolean) { _conntrackAvailable.value = v }
+    fun updateDiagVerbose(v: Boolean) { _diagVerbose.value = v }
+    fun updateDiagLogBytes(v: Long) { _diagLogBytes.value = v }
 
     /** 서비스 중지 시 값 초기화(UI 가 stale 데이터를 붙잡지 않도록). */
     fun reset() {

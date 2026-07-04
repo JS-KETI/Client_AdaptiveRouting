@@ -61,4 +61,12 @@ class MainViewModel : ViewModel() {
 
     /** conntrack 존재(§7.7·F11) — false 면 flush 생략 모드 진단. */
     val conntrackAvailable: StateFlow<Boolean> = DetectionState.conntrackAvailable
+
+    // ── 진단 로깅 (지침 — verbose 토글 + 로그 사용량) ──
+
+    /** 진단 로거 verbose 토글(ON=매 tick SAMPLE·SHELL 전문). */
+    val diagVerbose: StateFlow<Boolean> = DetectionState.diagVerbose
+
+    /** 현재 진단 로그 총 바이트(UI 사용량 표시). */
+    val diagLogBytes: StateFlow<Long> = DetectionState.diagLogBytes
 }

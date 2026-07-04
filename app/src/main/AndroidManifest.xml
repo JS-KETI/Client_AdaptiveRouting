@@ -49,6 +49,17 @@
             </intent-filter>
         </receiver>
 
+        <!-- 진단 로그 내보내기(zip/CSV) 공유용 FileProvider (지침 §3 — cacheDir/export 노출). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
     </application>
 
 </manifest>

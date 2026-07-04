@@ -14,9 +14,12 @@ import androidx.core.app.NotificationCompat
 import dev.jsketi.adaptiverouting.MainActivity
 import dev.jsketi.adaptiverouting.R
 import dev.jsketi.adaptiverouting.data.QualityEstimatorAdapter
+import dev.jsketi.adaptiverouting.data.RoutingDecisionAdapter
 import dev.jsketi.adaptiverouting.data.network.NetworkWarmKeeper
 import dev.jsketi.adaptiverouting.data.network.SignalCollector
 import dev.jsketi.adaptiverouting.data.probe.PathProber
+import dev.jsketi.adaptiverouting.domain.model.NetworkPath
+import dev.jsketi.adaptiverouting.domain.usecase.Mode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,6 +45,7 @@ class RoutingForegroundService : Service() {
     private var collector: SignalCollector? = null
     private var prober: PathProber? = null
     private var adapter: QualityEstimatorAdapter? = null
+    private var decisionAdapter: RoutingDecisionAdapter? = null
 
     private var started = false
 
@@ -56,12 +60,31 @@ class RoutingForegroundService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_SET_MODE -> {
+                applyModeFromIntent(intent)
+                return START_STICKY
+            }
             else -> {
                 startAsForeground()
                 startDetection()
             }
         }
         return START_STICKY
+    }
+
+    /** UI AUTO/MANUAL 토글 → FSM 모드 반영(§6.1). 서비스 미기동 시 무시. */
+    private fun applyModeFromIntent(intent: Intent) {
+        val da = decisionAdapter ?: return
+        val manualPathName = intent.getStringExtra(EXTRA_MANUAL_PATH)
+        val autoFailover = intent.getBooleanExtra(EXTRA_AUTO_FAILOVER, true)
+        val mode = if (manualPathName == null) {
+            Mode.Auto
+        } else {
+            val path = runCatching { NetworkPath.valueOf(manualPathName) }.getOrNull() ?: return
+            Mode.Manual(path, autoFailover)
+        }
+        da.setMode(mode)
+        Log.i(TAG, "SET_MODE → $mode")
     }
 
     override fun onDestroy() {
@@ -72,8 +95,9 @@ class RoutingForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     /**
-     * 감지 계층 기동 (산출물 A §9 시작 시퀀스의 Phase 1 부분).
-     * 순서: WarmKeeper(핸들) → Collector(신호) → Prober(RTT) → Adapter(Estimator).
+     * 감지 + 판정 계층 기동 (산출물 A §9 시작 시퀀스).
+     * 순서: WarmKeeper(핸들) → Collector(신호) → Prober(RTT) → Adapter(Estimator) → DecisionAdapter(FSM).
+     * FSM 은 Estimator 어댑터의 confined 디스패처를 공유해 판정까지 단일 스레드로 유지한다(Phase 1 보고 권고).
      */
     private fun startDetection() {
         if (started) return
@@ -83,11 +107,21 @@ class RoutingForegroundService : Service() {
         val coll = SignalCollector(this, warm.wifiNetwork, warm.cellularNetwork).also { it.start() }
         val prb = PathProber(warm.wifiNetwork, warm.cellularNetwork).also { it.start() }
         val adp = QualityEstimatorAdapter(coll.samples, prb.results).also { it.start() }
+        // Phase 2: Decision FSM 어댑터. switchExecutor 미지정 → 기본 가상 성공(로그만, 실제 전환 없음).
+        val dec = RoutingDecisionAdapter(
+            quality = adp.quality,
+            handlePresent = { path -> warm.networkFor(path) != null },
+            timeoutStreaks = { adp.timeoutStreaks() },
+            osDefaultPath = warm.osDefaultPath,
+            confined = adp.confinedDispatcher(),
+            estimatorOnSwitched = { ts -> adp.onSwitched(ts) },
+        ).also { it.start() }
 
         warmKeeper = warm
         collector = coll
         prober = prb
         adapter = adp
+        decisionAdapter = dec
 
         // 컴포넌트 StateFlow → DetectionState 펌프(UI 공유).
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -98,22 +132,25 @@ class RoutingForegroundService : Service() {
         scope.launch { warm.osDefaultPath.collect { DetectionState.updateOsDefaultPath(it) } }
         scope.launch { coll.latestWifiRssi.collect { DetectionState.updateWifiRssiRaw(it) } }
         scope.launch { coll.latestCellSummary.collect { DetectionState.updateCellSignalRaw(it) } }
-        Log.i(TAG, "감지 계층 기동 완료 (WarmKeeper→Collector→Prober→Adapter)")
+        scope.launch { dec.state.collect { DetectionState.updateFsmState(it) } }
+        scope.launch { dec.log.collect { DetectionState.updateDecisionLog(it) } }
+        Log.i(TAG, "감지+판정 계층 기동 완료 (WarmKeeper→Collector→Prober→Adapter→DecisionAdapter)")
     }
 
-    /** 감지 계층 정리 — 기동 역순 (MoQ stop() 정리 패턴). */
+    /** 감지+판정 계층 정리 — 기동 역순 (MoQ stop() 정리 패턴). */
     private fun stopDetection() {
         if (!started) return
         started = false
         serviceScope?.cancel()
         serviceScope = null
-        // 역순: Adapter → Prober → Collector → WarmKeeper
+        // 역순: DecisionAdapter → Adapter → Prober → Collector → WarmKeeper
+        decisionAdapter?.stop(); decisionAdapter = null
         adapter?.stop(); adapter = null
         prober?.stop(); prober = null
         collector?.stop(); collector = null
         warmKeeper?.stop(); warmKeeper = null
         DetectionState.reset()
-        Log.i(TAG, "감지 계층 정리 완료 (역순)")
+        Log.i(TAG, "감지+판정 계층 정리 완료 (역순)")
     }
 
     private fun startAsForeground() {
@@ -165,6 +202,9 @@ class RoutingForegroundService : Service() {
 
         const val ACTION_START = "dev.jsketi.adaptiverouting.action.START"
         const val ACTION_STOP = "dev.jsketi.adaptiverouting.action.STOP"
+        const val ACTION_SET_MODE = "dev.jsketi.adaptiverouting.action.SET_MODE"
+        private const val EXTRA_MANUAL_PATH = "manual_path"      // null=AUTO, "WIFI"/"CELLULAR"=MANUAL
+        private const val EXTRA_AUTO_FAILOVER = "auto_failover"
 
         fun start(context: Context) {
             val intent = Intent(context, RoutingForegroundService::class.java).apply {
@@ -176,6 +216,19 @@ class RoutingForegroundService : Service() {
         fun stop(context: Context) {
             val intent = Intent(context, RoutingForegroundService::class.java).apply {
                 action = ACTION_STOP
+            }
+            context.startService(intent)
+        }
+
+        /**
+         * 운용 모드 설정 인텐트 발행(§6.1). [manualPath]=null 이면 AUTO, WIFI/CELLULAR 이면 MANUAL 고정.
+         * @param autoFailover MANUAL 지정 경로 핸들 소실 시 자동 failover 여부(기본 on).
+         */
+        fun setMode(context: Context, manualPath: NetworkPath?, autoFailover: Boolean = true) {
+            val intent = Intent(context, RoutingForegroundService::class.java).apply {
+                action = ACTION_SET_MODE
+                putExtra(EXTRA_MANUAL_PATH, manualPath?.name)
+                putExtra(EXTRA_AUTO_FAILOVER, autoFailover)
             }
             context.startService(intent)
         }

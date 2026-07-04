@@ -3,6 +3,9 @@ package dev.jsketi.adaptiverouting.service
 import dev.jsketi.adaptiverouting.data.network.CellSignal
 import dev.jsketi.adaptiverouting.domain.model.NetworkPath
 import dev.jsketi.adaptiverouting.domain.model.PathQuality
+import dev.jsketi.adaptiverouting.domain.usecase.DecisionEvent
+import dev.jsketi.adaptiverouting.domain.usecase.FsmPhase
+import dev.jsketi.adaptiverouting.domain.usecase.FsmState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,12 +47,25 @@ object DetectionState {
     /** 셀 메트릭 권한(READ_PHONE_STATE+FINE_LOCATION) 충족 여부. false면 UI 에 "권한 필요" 표시. */
     val cellPermsGranted: StateFlow<Boolean> = _cellPermsGranted.asStateFlow()
 
+    // ── Phase 2: Decision FSM 상태·전환 로그 (산출물 A §6 로깅·§11 전환 로그 리스트) ──
+
+    private val _fsmState = MutableStateFlow<FsmState?>(null)
+    /** Decision FSM 상태(단계·활성 경로·MANUAL·동결·lockout). null=FSM 미기동. */
+    val fsmState: StateFlow<FsmState?> = _fsmState.asStateFlow()
+
+    private val _decisionLog = MutableStateFlow<List<DecisionEvent>>(emptyList())
+    /** 최근 전환 결정 로그(최신 우선). UI "전환 로그" 리스트(§A11). */
+    val decisionLog: StateFlow<List<DecisionEvent>> = _decisionLog.asStateFlow()
+
     fun setRunning(v: Boolean) { _running.value = v }
     fun updateQuality(v: Map<NetworkPath, PathQuality>) { _quality.value = v }
     fun updateOsDefaultPath(v: NetworkPath?) { _osDefaultPath.value = v }
     fun updateWifiRssiRaw(v: Int?) { _wifiRssiRaw.value = v }
     fun updateCellSignalRaw(v: CellSignal?) { _cellSignalRaw.value = v }
     fun updateCellPermsGranted(v: Boolean) { _cellPermsGranted.value = v }
+    fun updateFsmState(v: FsmState?) { _fsmState.value = v }
+    /** 결정 로그(오래된→최신)를 최신 우선으로 뒤집어 노출(UI 리스트 상단이 최신). */
+    fun updateDecisionLog(v: List<DecisionEvent>) { _decisionLog.value = v.asReversed() }
 
     /** 서비스 중지 시 값 초기화(UI 가 stale 데이터를 붙잡지 않도록). */
     fun reset() {
@@ -58,5 +74,7 @@ object DetectionState {
         _osDefaultPath.value = null
         _wifiRssiRaw.value = null
         _cellSignalRaw.value = null
+        _fsmState.value = null
+        _decisionLog.value = emptyList()
     }
 }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -38,6 +39,8 @@ import dev.jsketi.adaptiverouting.data.network.CellSignal
 import dev.jsketi.adaptiverouting.domain.model.DetectorLevel
 import dev.jsketi.adaptiverouting.domain.model.NetworkPath
 import dev.jsketi.adaptiverouting.domain.model.PathQuality
+import dev.jsketi.adaptiverouting.domain.usecase.DecisionEvent
+import dev.jsketi.adaptiverouting.domain.usecase.FsmState
 import dev.jsketi.adaptiverouting.service.RoutingForegroundService
 import dev.jsketi.adaptiverouting.ui.theme.AdaptiveRoutingTheme
 import dev.jsketi.adaptiverouting.vm.MainViewModel
@@ -68,6 +71,8 @@ class MainActivity : ComponentActivity() {
                 val wifiRssiRaw by vm.wifiRssiRaw.collectAsState()
                 val cellRaw by vm.cellSignalRaw.collectAsState()
                 val cellPerms by vm.cellPermsGranted.collectAsState()
+                val fsm by vm.fsmState.collectAsState()
+                val decisionLog by vm.decisionLog.collectAsState()
                 Scaffold(modifier = Modifier.fillMaxSize()) { padding ->
                     MainScreen(
                         running = running,
@@ -76,8 +81,13 @@ class MainActivity : ComponentActivity() {
                         wifiRssiRaw = wifiRssiRaw,
                         cellRaw = cellRaw,
                         cellPermsGranted = cellPerms,
+                        fsm = fsm,
+                        decisionLog = decisionLog,
                         onStart = { RoutingForegroundService.start(this) },
                         onStop = { RoutingForegroundService.stop(this) },
+                        onSetMode = { manualPath ->
+                            RoutingForegroundService.setMode(this, manualPath)
+                        },
                         modifier = Modifier.padding(padding),
                     )
                 }
@@ -119,8 +129,11 @@ private fun MainScreen(
     wifiRssiRaw: Int?,
     cellRaw: CellSignal?,
     cellPermsGranted: Boolean,
+    fsm: FsmState?,
+    decisionLog: List<DecisionEvent>,
     onStart: () -> Unit,
     onStop: () -> Unit,
+    onSetMode: (NetworkPath?) -> Unit,   // null=AUTO, WIFI/CELLULAR=MANUAL 고정
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -131,7 +144,7 @@ private fun MainScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = if (running) "서비스 실행 중 (감지 계층 동작)" else "서비스 중지됨",
+            text = if (running) "서비스 실행 중 (감지+판정 동작)" else "서비스 중지됨",
             style = MaterialTheme.typography.titleMedium,
         )
         Text(
@@ -155,20 +168,105 @@ private fun MainScreen(
 
         Spacer(Modifier.height(12.dp))
 
+        // FSM 상태 + AUTO/MANUAL 토글 (산출물 A §6·§11).
+        FsmCard(fsm = fsm, running = running, onSetMode = onSetMode)
+
+        Spacer(Modifier.height(12.dp))
+
         // 경로 2개 카드 (산출물 A §11 — 데이터 확인용, 와이어프레임 완성도 불요).
         PathCard(
             title = "WiFi",
-            active = osDefault == NetworkPath.WIFI,
+            active = fsm?.activePath == NetworkPath.WIFI,
             rawSignal = wifiRssiRaw?.let { "RSSI ${it} dBm" } ?: "RSSI n/a",
             quality = quality[NetworkPath.WIFI],
         )
         Spacer(Modifier.height(12.dp))
         PathCard(
             title = "셀룰러",
-            active = osDefault == NetworkPath.CELLULAR,
+            active = fsm?.activePath == NetworkPath.CELLULAR,
             rawSignal = cellRaw?.let { cellRawLabel(it) } ?: "RSRP n/a",
             quality = quality[NetworkPath.CELLULAR],
         )
+
+        Spacer(Modifier.height(12.dp))
+
+        // 전환 로그 리스트 (산출물 A §11 — dryRun 결정 이력, 간단 리스트).
+        DecisionLogCard(decisionLog)
+    }
+}
+
+/**
+ * FSM 상태 카드 + AUTO/MANUAL 토글 (산출물 A §6·§11).
+ * MANUAL 선택 시 경로(WiFi/셀) 지정 칩을 노출한다.
+ */
+@Composable
+private fun FsmCard(
+    fsm: FsmState?,
+    running: Boolean,
+    onSetMode: (NetworkPath?) -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text("전환 결정 (FSM)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            MonoRow("상태", fsm?.let { phaseLabel(it) } ?: "-")
+            MonoRow("활성 경로", fsm?.activePath?.let { pathLabel(it) } ?: "-")
+            if (fsm?.frozen == true) {
+                MonoRow("F7", "동결 (양경로 동시 타임아웃 — 라디오 백스톱만)")
+            }
+            if (fsm != null && fsm.lockoutUntilMs > 0L) {
+                MonoRow("lockout", "전환 실패 3회 → 잠금")
+            }
+            Spacer(Modifier.height(8.dp))
+            // AUTO / MANUAL 토글 (§6.1). MANUAL 은 직교 플래그.
+            val manual = fsm?.manual == true
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !manual,
+                    onClick = { onSetMode(null) },
+                    label = { Text("AUTO") },
+                    enabled = running,
+                )
+                FilterChip(
+                    selected = manual && fsm?.manualPath == NetworkPath.WIFI,
+                    onClick = { onSetMode(NetworkPath.WIFI) },
+                    label = { Text("MANUAL WiFi") },
+                    enabled = running,
+                )
+                FilterChip(
+                    selected = manual && fsm?.manualPath == NetworkPath.CELLULAR,
+                    onClick = { onSetMode(NetworkPath.CELLULAR) },
+                    label = { Text("MANUAL 셀") },
+                    enabled = running,
+                )
+            }
+        }
+    }
+}
+
+/** 전환 로그 리스트 (산출물 A §11). 최신 우선(ViewModel 에서 뒤집음). */
+@Composable
+private fun DecisionLogCard(log: List<DecisionEvent>) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text("전환 로그", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            if (log.isEmpty()) {
+                Text("(아직 결정 없음)", style = MaterialTheme.typography.bodySmall)
+            } else {
+                // 최근 20건만 표시(링버퍼는 200건 보관).
+                log.take(20).forEach { e ->
+                    val dry = if (e.dryRun) " [dryRun]" else ""
+                    val trig = e.trigger?.let { " ${it.name}" } ?: ""
+                    Text(
+                        text = "${e.from}→${e.to}$trig  ${e.reason}$dry",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(vertical = 1.dp),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -249,6 +347,18 @@ private fun MonoRow(label: String, value: String) {
 private fun pathLabel(p: NetworkPath): String = when (p) {
     NetworkPath.WIFI -> "WiFi"
     NetworkPath.CELLULAR -> "셀룰러"
+}
+
+private fun phaseLabel(s: FsmState): String {
+    val base = when (s.phase) {
+        dev.jsketi.adaptiverouting.domain.usecase.FsmPhase.INIT -> "INIT"
+        dev.jsketi.adaptiverouting.domain.usecase.FsmPhase.WIFI_ACTIVE -> "WIFI_ACTIVE"
+        dev.jsketi.adaptiverouting.domain.usecase.FsmPhase.CELL_ACTIVE -> "CELL_ACTIVE"
+        dev.jsketi.adaptiverouting.domain.usecase.FsmPhase.SWITCHING -> "SWITCHING"
+        dev.jsketi.adaptiverouting.domain.usecase.FsmPhase.SWITCH_FAILED -> "SWITCH_FAILED"
+        dev.jsketi.adaptiverouting.domain.usecase.FsmPhase.NO_PATH -> "NO_PATH"
+    }
+    return if (s.manual) "$base · MANUAL(${s.manualPath?.let { pathLabel(it) } ?: "-"})" else "$base · AUTO"
 }
 
 private fun cellRawLabel(c: CellSignal): String {

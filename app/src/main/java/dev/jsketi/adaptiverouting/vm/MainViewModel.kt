@@ -4,15 +4,17 @@ import androidx.lifecycle.ViewModel
 import dev.jsketi.adaptiverouting.data.network.CellSignal
 import dev.jsketi.adaptiverouting.domain.model.NetworkPath
 import dev.jsketi.adaptiverouting.domain.model.PathQuality
+import dev.jsketi.adaptiverouting.domain.usecase.DecisionEvent
+import dev.jsketi.adaptiverouting.domain.usecase.FsmState
 import dev.jsketi.adaptiverouting.service.DetectionState
 import kotlinx.coroutines.flow.StateFlow
 
 /**
  * 메인 화면 상태 보관 (산출물 A §11).
  *
- * Phase 1: 서비스가 [DetectionState](companion StateFlow)로 밀어넣는 감지 산출물을 그대로 노출한다.
+ * Phase 1~2: 서비스가 [DetectionState](companion StateFlow)로 밀어넣는 감지·판정 산출물을 그대로 노출한다.
  * ViewModel 은 상태를 소유하지 않고 중계만 한다(서비스 프로세스 로컬 공유이므로 충분 — DetectionState 주석).
- * TODO(Phase 3): FSM state·reapplyCount·root 상태·전환 로그 추가(산출물 A §11).
+ * TODO(Phase 3): reapplyCount·root 상태 추가(산출물 A §11).
  */
 class MainViewModel : ViewModel() {
 
@@ -33,4 +35,10 @@ class MainViewModel : ViewModel() {
 
     /** 셀 메트릭 권한 충족 여부. */
     val cellPermsGranted: StateFlow<Boolean> = DetectionState.cellPermsGranted
+
+    /** Decision FSM 상태(Phase 2, 산출물 A §6·§11). */
+    val fsmState: StateFlow<FsmState?> = DetectionState.fsmState
+
+    /** 전환 결정 로그(최신 우선, Phase 2, §A11). */
+    val decisionLog: StateFlow<List<DecisionEvent>> = DetectionState.decisionLog
 }

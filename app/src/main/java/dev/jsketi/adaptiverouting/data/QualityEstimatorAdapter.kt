@@ -52,6 +52,12 @@ class QualityEstimatorAdapter(
         NetworkPath.CELLULAR to Estimator(PathKind.CELLULAR),
     )
 
+    // P2 스로틀 (Phase 1 리뷰): 셀 채널의 마지막 수락 시각(kind별). RSRP/SINR 은 §B3.6 상 T=3s 채널이라
+    // push 콜백이 촘촘히 오면(TelephonyCallback 은 push 우선) Kalman 예측 스텝 Δt 가 3s 가정보다
+    // 작아져 v̂/τ 가 과대평가된다. 경로별·kind별 마지막 수락 시각을 기록해 2.5s 이내 재도착 샘플은 드롭한다.
+    // (RSSI 는 0.5s 채널이므로 스로틀 대상 아님.)
+    private val lastCellAcceptMs: MutableMap<SignalKind, Long> = mutableMapOf()
+
     private val _quality = MutableStateFlow<Map<NetworkPath, PathQuality>>(emptyMap())
     /** 경로별 품질 (산출물 A §3). tick 0.5 s 갱신. */
     val quality: StateFlow<Map<NetworkPath, PathQuality>> = _quality.asStateFlow()
@@ -75,11 +81,12 @@ class QualityEstimatorAdapter(
     fun stop() {
         scope?.cancel()
         scope = null
+        lastCellAcceptMs.clear()   // P2 스로틀 상태 초기화(재기동 시 첫 샘플 즉시 수락).
         Log.i(TAG, "stopped")
     }
 
     /**
-     * 전환 후 억제창 동기화 (Phase 3 대비 — 산출물 A §5). 두 경로 Estimator 모두에 전파.
+     * 전환 후 억제창 동기화 (산출물 A §5·§6.4). 두 경로 Estimator 모두에 전파.
      * 외부(FSM) 호출을 confined 스코프로 넘겨 Estimator 접근을 직렬화한다.
      * @param nowMs 전환 시각(ms).
      */
@@ -87,16 +94,42 @@ class QualityEstimatorAdapter(
         scope?.launch { estimators.values.forEach { it.onSwitched(nowMs) } }
     }
 
+    /**
+     * 경로별 연속 프로브 타임아웃 streak (F7 입력, §A12·§B6.3). PathQuality 에 노출되지 않으므로
+     * FSM 어댑터가 이 API 로 직접 읽는다. Estimator.loss.timeoutStreak 는 confined 스레드에서 갱신되지만
+     * Int 단일 읽기라 tick 경계 스냅샷 용도로는 원자적으로 충분하다(같은 confined 스코프에서 tick 하면 정합).
+     */
+    fun timeoutStreaks(): Map<NetworkPath, Int> =
+        estimators.mapValues { (_, est) -> est.loss.timeoutStreak }
+
+    /** Estimator 직렬화 confined 디스패처 공유(FSM 어댑터가 판정까지 단일 스레드 유지, Phase 1 보고 권고). */
+    fun confinedDispatcher(): kotlin.coroutines.CoroutineContext = confined
+
     /** RadioSample → onRssi/onRsrp (주입 시각 = sample.ts). */
     private fun routeSample(sample: RadioSample) {
         val est = estimators[sample.path] ?: return
         when (sample.kind) {
             SignalKind.RSSI -> est.onRssi(sample.value, sample.ts)
-            SignalKind.RSRP -> est.onRsrp(sample.value, sample.ts)
+            SignalKind.RSRP -> {
+                // P2 스로틀: 2.5s 이내 재도착 RSRP 는 드롭(§B3.6 셀 채널 T=3s 정합).
+                if (acceptCellSample(SignalKind.RSRP, sample.ts)) est.onRsrp(sample.value, sample.ts)
+            }
             // SINR 은 현재 Estimator 파사드에 별도 입력이 없음(rsrp/rtt 채널만) — Phase 후반 확장 대상.
             // 산출물 B §3.6: 셀 SINR 채널은 "선택(Phase 후반)". 지금은 UI 표시(SignalCollector)만.
-            SignalKind.SINR -> { /* no-op: Estimator 파사드 미노출 채널 */ }
+            // 스로틀 시각은 미리 갱신해 두어(Phase 후반 채널 연결 시 즉시 정합) — Estimator 주입은 no-op.
+            SignalKind.SINR -> { acceptCellSample(SignalKind.SINR, sample.ts) }
         }
+    }
+
+    /**
+     * 셀 채널 스로틀 판정(P2). 직전 수락 후 2.5s(§B3.6 T=3s 채널의 하한) 미만이면 false(드롭).
+     * 첫 샘플은 항상 수락. 수락 시 마지막 시각을 갱신한다.
+     */
+    private fun acceptCellSample(kind: SignalKind, ts: Long): Boolean {
+        val last = lastCellAcceptMs[kind]
+        if (last != null && ts - last < CELL_THROTTLE_MS) return false
+        lastCellAcceptMs[kind] = ts
+        return true
     }
 
     /** ProbeResult → onRtt/onRttTimeout (주입 시각 = result.ts). */
@@ -120,6 +153,7 @@ class QualityEstimatorAdapter(
     companion object {
         private const val TAG = "QualityEstAdapter"
         private const val TICK_MS = 500L   // 산출물 A §5, B §1.1: 판정 tick 0.5 s
+        private const val CELL_THROTTLE_MS = 2500L   // P2: 셀 RSRP/SINR push 최소 간격(§B3.6 T=3s 하한)
     }
 }
 

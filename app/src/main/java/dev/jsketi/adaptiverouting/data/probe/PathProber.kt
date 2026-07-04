@@ -83,10 +83,20 @@ class PathProber(
     }
 
     private suspend fun probeLoop(path: NetworkPath) {
+        // 고정 주기(fixed-rate) 루프 (Phase 1 리뷰 P1 — §B1.1 tick 정합).
+        // 근거: probeOnce 는 성공 시 수 ms, 타임아웃 시 최대 timeoutMs(1s) 소요한다. 이전 방식
+        // (probeOnce 후 항상 delay(intervalMs))은 타임아웃이 연발하면 실효 주기가
+        // timeoutMs + intervalMs(≈1.5s)로 늘어나, Estimator RTT 채널의 T=0.5s 가정(§B1.1 판정
+        // tick 0.5s, §B3.6 채널 T)을 위반한다 — Kalman 예측 스텝의 Δt 가 실제와 어긋나 v̂/τ 가 왜곡된다.
+        // 대신 루프 시작 시각 기준으로 남은 시간만 대기해 tick 경계를 T=intervalMs 에 고정한다.
+        // 한 tick 안에 probeOnce 가 끝나지 못하면(예: 타임아웃 ≈ interval) elapsed≥interval 이라
+        // delay(0)로 즉시 다음 tick — 뒤처짐을 누적하지 않고 다음 경계에서 재정렬한다.
         while (currentCoroutineContext().isActive) {
+            val startMs = System.currentTimeMillis()
             val result = probeOnce(path)
             _results.tryEmit(result)
-            delay(config.intervalMs)
+            val elapsed = System.currentTimeMillis() - startMs
+            delay((config.intervalMs - elapsed).coerceAtLeast(0L))
         }
     }
 

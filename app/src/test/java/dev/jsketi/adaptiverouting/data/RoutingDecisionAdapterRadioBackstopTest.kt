@@ -29,8 +29,8 @@ class RoutingDecisionAdapterRadioBackstopTest {
         handlePresent = { true },
         timeoutStreaks = { emptyMap() },
         osDefaultPath = MutableStateFlow(null),
-        confined = Dispatchers.Unconfined,
         estimatorOnSwitched = {},
+        fsmDispatcher = Dispatchers.Unconfined,   // Phase 3: FSM 전용 디스패처(테스트는 Unconfined 주입).
     )
 
     /** 실제 WiFi Estimator 를 워밍업(정상 RSSI/RTT)시켜 초기화한다. */

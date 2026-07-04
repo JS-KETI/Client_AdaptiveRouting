@@ -12,6 +12,7 @@ import dev.jsketi.adaptiverouting.domain.usecase.PathSnapshot
 import dev.jsketi.adaptiverouting.domain.usecase.RoutingDecisionEngine
 import dev.jsketi.adaptiverouting.domain.usecase.SwitchDecision
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
@@ -31,33 +32,42 @@ import kotlinx.coroutines.launch
  *  - 전환 결정(가상)·상태·로그를 StateFlow 로 노출한다.
  *  - 전환(가상) 성공 시 [QualityEstimatorAdapter.onSwitched] 로 3s 억제창을 동기화한다(§6.4·§5).
  *
- * ## 스레드 모델 (Phase 1 보고 권고)
- * QualityEstimatorAdapter 의 confined 단일 병렬도 디스패처를 **공유**해 판정까지 단일 스레드로 유지한다 —
- * tick 시점에 Estimator 상태(streak 포함)와 FSM 전이가 같은 스레드에서 직렬 실행되어 경합이 없다.
+ * ## 스레드 모델 (Phase 1·2 보고 → Phase 3 수정)
+ * Phase 2 는 Estimator 의 confined 디스패처를 **공유**했다(streak+전이 단일 스레드). Phase 3 에서 실전환을
+ * 붙이면 switchExecutor 가 셸 I/O 완료까지 대기해야 하는데, 그 대기를 Estimator confined 스레드에 얹으면
+ * sample/probe 라우팅이 굶는다(지침 §3 금지). 그래서 Phase 3 은 **FSM 전용 단일 스레드 디스패처**([fsmDispatcher])를
+ * 분리한다 — 전환 대기는 FSM 스레드만 블로킹(§7.4 mutex 큐잉 허용), Estimator 는 자기 스레드에서 계속 돈다.
  *
- * ## Phase 2: 로그만
- * FSM 은 switchExecutor 기본값(가상 성공)으로 동작한다. 전환은 하지 않고 결정만 방출한다(dryRun=true).
- * Phase 3 에서 Switcher 를 [switchExecutor] 인자로 주입하면 이 어댑터는 변경 없이 실전환된다.
+ * streak 일관성: [buildInput] 이 tick 경계에서 quality(StateFlow, 스레드안전)와 timeoutStreaks(Int 원자 읽기)를
+ * **먼저 스냅샷**해 onTick 에 주입하므로 스레드 분리 후에도 입력 구성은 안전하다(교차필드 일관성은 Phase 2에서도
+ * 순차 읽기 best-effort). onSwitched·setMode 등 Estimator 접근은 estimatorOnSwitched 콜백이 자체 confined 로 넘긴다.
+ *
+ * ## Phase 3: 실전환 배선
+ * [switchExecutor] 에 [RouteSwitchExecutor.invoke] 를 주입하면 실전환된다(설정 토글 OFF 면 dry-run 가상 성공).
+ * 주입 없으면 기본값(가상 성공)으로 Phase 2 동작 유지.
  *
  * @param quality        경로별 품질 StateFlow(Estimator 출력).
  * @param handlePresent  경로별 핸들 존재 조회(WarmKeeper.networkFor(path) != null).
  * @param timeoutStreaks 경로별 연속 타임아웃 streak 조회(F7 입력).
  * @param osDefaultPath  OS 기본 경로 StateFlow(로깅 참고).
- * @param confined       Estimator 와 공유하는 confined 디스패처(단일 스레드).
  * @param estimatorOnSwitched 전환 후 억제창 동기화 콜백(QualityEstimatorAdapter.onSwitched).
  * @param config         FSM 파라미터(§6.4·§B10.1).
- * @param switchExecutor 전환 실행 콜백(Phase 2 기본=가상 성공, Phase 3 Switcher).
+ * @param switchExecutor 전환 실행 콜백(기본=가상 성공, Phase 3 RouteSwitchExecutor).
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class RoutingDecisionAdapter(
     private val quality: StateFlow<Map<NetworkPath, PathQuality>>,
     private val handlePresent: (NetworkPath) -> Boolean,
     private val timeoutStreaks: () -> Map<NetworkPath, Int>,
     private val osDefaultPath: StateFlow<NetworkPath?>,
-    private val confined: kotlin.coroutines.CoroutineContext,
     private val estimatorOnSwitched: (Long) -> Unit,
     private val config: FsmConfig = FsmConfig(),
     private val switchExecutor: (SwitchDecision) -> Boolean = { true },
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    // FSM 전용 단일 스레드 디스패처(Estimator confined 와 분리 — 전환 대기가 Estimator 를 굶지 않게, §3).
+    // 테스트는 Unconfined 등으로 주입 가능. 기본은 병렬도 1의 Default(직렬 tick 보장).
+    private val fsmDispatcher: kotlin.coroutines.CoroutineContext =
+        Dispatchers.Default.limitedParallelism(1),
 ) {
     private val engine = RoutingDecisionEngine(
         config = config,
@@ -77,12 +87,12 @@ class RoutingDecisionAdapter(
 
     fun start() {
         check(scope == null) { "RoutingDecisionAdapter already started; call stop() first" }
-        // confined 공유 — Estimator tick 과 FSM tick 이 같은 단일 스레드에서 직렬 실행(§Phase1 보고).
-        val s = CoroutineScope(SupervisorJob() + confined)
+        // FSM 전용 단일 스레드(Estimator confined 와 분리) — 실전환 대기가 Estimator 를 굶지 않게(§3).
+        val s = CoroutineScope(SupervisorJob() + fsmDispatcher)
         scope = s
         s.launch { tickLoop() }
         _state.value = engine.state()
-        Log.i(TAG, "started — FSM tick 0.5s (confined 공유, Phase 2: dryRun 결정만)")
+        Log.i(TAG, "started — FSM tick 0.5s (FSM 전용 스레드, Phase 3: 실전환 가능)")
     }
 
     fun stop() {

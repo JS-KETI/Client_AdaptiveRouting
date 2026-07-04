@@ -52,6 +52,13 @@ android {
     buildFeatures {
         compose = true
     }
+
+    // JVM 유닛 테스트에서 android.util.Log 등 스텁 안드로이드 API 호출 시 예외 대신 기본값 반환.
+    // Phase 3 의 RootShell/RouteSwitcher 는 Log.i/w 를 쓰는데(진단 로깅), 이를 목킹 없이 통과시키기 위함
+    // (지침 §4 페이크 셸 유닛 테스트 — Robolectric 등 추가 의존성 없이 순수 JVM 테스트 유지).
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {

@@ -120,11 +120,27 @@ class PathProber(
     }
 
     /**
+     * 비바인딩 단발 프로브 (산출물 A §7.4-5c VERIFY(c) — "비바인딩 소켓").
+     *
+     * [probeOnce] 는 소켓을 warm 핸들에 바인딩해 **라우팅과 무관하게** 대상 경로를 측정한다(비활성 경로 관측용).
+     * 반면 전환 검증(§7.4-5c)은 **현재 커널 라우팅으로 실제 나가는 경로**의 왕복 도달성을 봐야 하므로 바인딩하지
+     * 않는다 — 전환이 실제로 반영됐는지(기본 경로가 대상 IF 로 나가는지)를 실측한다. network=null 로 runProbe 호출.
+     *
+     * @param path 로깅용 경로 태그(측정 자체는 바인딩 없이 현 기본 경로로 나감).
+     */
+    suspend fun probeUnbound(path: NetworkPath): ProbeResult = withContext(Dispatchers.IO) {
+        val seq = nextSeq(path)
+        val server = config.servers[(seq % config.servers.size).toInt()]
+        runProbe(path, network = null, seq = seq, server = server)
+    }
+
+    /**
      * 실제 소켓 왕복 (§4.2 의사코드). 어떤 예외에서도 timeout=true 로 degrade — crash 금지.
+     * @param network null 이면 소켓을 바인딩하지 않는다(비바인딩 — 현 커널 라우팅으로 송신, §7.4-5c).
      */
     private fun runProbe(
         path: NetworkPath,
-        network: Network,
+        network: Network?,
         seq: Long,
         server: String,
     ): ProbeResult {
@@ -135,7 +151,9 @@ class PathProber(
             val serverAddr = InetAddress.getByName(server)   // 리터럴 IP → DNS 조회 없음
             val query = DnsProbePacket.buildQuery(config.qname, seq)
             socket = DatagramSocket()
-            network.bindSocket(socket)                       // MoQ Network.bindSocket 유지 — 경로 강제
+            // network!=null 이면 warm 핸들에 바인딩(경로 강제, 비활성 경로 관측). null 이면 비바인딩 —
+            // 현 커널 라우팅으로 송신(§7.4-5c VERIFY(c) 전환 반영 실측).
+            network?.bindSocket(socket)                       // MoQ Network.bindSocket 유지 — 경로 강제
             socket.connect(InetSocketAddress(serverAddr, DNS_PORT))
 
             val t0 = System.nanoTime()

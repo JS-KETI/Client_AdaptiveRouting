@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
  *
  * Phase 1~2: 서비스가 [DetectionState](companion StateFlow)로 밀어넣는 감지·판정 산출물을 그대로 노출한다.
  * ViewModel 은 상태를 소유하지 않고 중계만 한다(서비스 프로세스 로컬 공유이므로 충분 — DetectionState 주석).
- * TODO(Phase 3): reapplyCount·root 상태 추가(산출물 A §11).
+ * Phase 3: reapplyCount·root 상태·applied·실전환 토글 추가(산출물 A §11).
  */
 class MainViewModel : ViewModel() {
 
@@ -41,4 +41,24 @@ class MainViewModel : ViewModel() {
 
     /** 전환 결정 로그(최신 우선, Phase 2, §A11). */
     val decisionLog: StateFlow<List<DecisionEvent>> = DetectionState.decisionLog
+
+    // ── Phase 3: 실전환·root 상태 (산출물 A §7·§11) ──
+
+    /** root(su) 세션 확보 여부 — false 면 모니터 전용 배너(F6). */
+    val rootAvailable: StateFlow<Boolean> = DetectionState.rootAvailable
+
+    /** Switcher 가 실제 적용한 경로(§7.4). */
+    val appliedPath: StateFlow<NetworkPath?> = DetectionState.appliedPath
+
+    /** reconcile 재적용 누적 횟수(§7.6). */
+    val reapplyCount: StateFlow<Int> = DetectionState.reapplyCount
+
+    /** 재적용 폭풍 경고(§7.6·F8). */
+    val reapplyStorm: StateFlow<Boolean> = DetectionState.reapplyStorm
+
+    /** 실전환(root) 활성 토글(기본 OFF=dry-run). */
+    val realSwitchEnabled: StateFlow<Boolean> = DetectionState.realSwitchEnabled
+
+    /** conntrack 존재(§7.7·F11) — false 면 flush 생략 모드 진단. */
+    val conntrackAvailable: StateFlow<Boolean> = DetectionState.conntrackAvailable
 }

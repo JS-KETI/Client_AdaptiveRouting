@@ -57,6 +57,32 @@ object DetectionState {
     /** 최근 전환 결정 로그(최신 우선). UI "전환 로그" 리스트(§A11). */
     val decisionLog: StateFlow<List<DecisionEvent>> = _decisionLog.asStateFlow()
 
+    // ── Phase 3: 실전환·root 상태 (산출물 A §7·§11 — root 배너·applied·reapplyCount·원복·토글) ──
+
+    private val _rootAvailable = MutableStateFlow(false)
+    /** root(su) 세션 확보 여부(§7.7). false → 모니터 전용 모드 배너(F6). */
+    val rootAvailable: StateFlow<Boolean> = _rootAvailable.asStateFlow()
+
+    private val _appliedPath = MutableStateFlow<NetworkPath?>(null)
+    /** Switcher 가 실제 적용(검증 통과)한 경로(§7.4). null=미적용(폴스루). */
+    val appliedPath: StateFlow<NetworkPath?> = _appliedPath.asStateFlow()
+
+    private val _reapplyCount = MutableStateFlow(0)
+    /** reconcile 워치독 재적용 누적 횟수(§7.6). UI 표시. */
+    val reapplyCount: StateFlow<Int> = _reapplyCount.asStateFlow()
+
+    private val _reapplyStorm = MutableStateFlow(false)
+    /** 재적용 폭풍(분당 >10회, §7.6·F8). true → UI 경고(외부 간섭 의심). */
+    val reapplyStorm: StateFlow<Boolean> = _reapplyStorm.asStateFlow()
+
+    private val _realSwitchEnabled = MutableStateFlow(false)
+    /** 실전환(root) 활성 토글(지침 §3, 기본 OFF=dry-run). UI 스위치로 제어. */
+    val realSwitchEnabled: StateFlow<Boolean> = _realSwitchEnabled.asStateFlow()
+
+    private val _conntrackAvailable = MutableStateFlow(true)
+    /** conntrack 바이너리 존재(§7.7·F11). false → flush 생략 모드(UI 진단 표시). */
+    val conntrackAvailable: StateFlow<Boolean> = _conntrackAvailable.asStateFlow()
+
     fun setRunning(v: Boolean) { _running.value = v }
     fun updateQuality(v: Map<NetworkPath, PathQuality>) { _quality.value = v }
     fun updateOsDefaultPath(v: NetworkPath?) { _osDefaultPath.value = v }
@@ -67,6 +93,14 @@ object DetectionState {
     /** 결정 로그(오래된→최신)를 최신 우선으로 뒤집어 노출(UI 리스트 상단이 최신). */
     fun updateDecisionLog(v: List<DecisionEvent>) { _decisionLog.value = v.asReversed() }
 
+    // ── Phase 3 갱신자 ──
+    fun updateRootAvailable(v: Boolean) { _rootAvailable.value = v }
+    fun updateAppliedPath(v: NetworkPath?) { _appliedPath.value = v }
+    fun updateReapplyCount(v: Int) { _reapplyCount.value = v }
+    fun updateReapplyStorm(v: Boolean) { _reapplyStorm.value = v }
+    fun updateRealSwitchEnabled(v: Boolean) { _realSwitchEnabled.value = v }
+    fun updateConntrackAvailable(v: Boolean) { _conntrackAvailable.value = v }
+
     /** 서비스 중지 시 값 초기화(UI 가 stale 데이터를 붙잡지 않도록). */
     fun reset() {
         _running.value = false
@@ -76,5 +110,11 @@ object DetectionState {
         _cellSignalRaw.value = null
         _fsmState.value = null
         _decisionLog.value = emptyList()
+        // Phase 3: 실전환 상태도 초기화. 단 realSwitchEnabled(사용자 설정)는 서비스 재기동 간 유지하므로 리셋하지 않음.
+        _rootAvailable.value = false
+        _appliedPath.value = null
+        _reapplyCount.value = 0
+        _reapplyStorm.value = false
+        _conntrackAvailable.value = true
     }
 }

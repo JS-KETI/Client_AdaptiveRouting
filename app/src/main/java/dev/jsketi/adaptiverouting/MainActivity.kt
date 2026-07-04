@@ -23,7 +23,9 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -73,6 +75,12 @@ class MainActivity : ComponentActivity() {
                 val cellPerms by vm.cellPermsGranted.collectAsState()
                 val fsm by vm.fsmState.collectAsState()
                 val decisionLog by vm.decisionLog.collectAsState()
+                val rootAvailable by vm.rootAvailable.collectAsState()
+                val appliedPath by vm.appliedPath.collectAsState()
+                val reapplyCount by vm.reapplyCount.collectAsState()
+                val reapplyStorm by vm.reapplyStorm.collectAsState()
+                val realSwitchEnabled by vm.realSwitchEnabled.collectAsState()
+                val conntrackAvailable by vm.conntrackAvailable.collectAsState()
                 Scaffold(modifier = Modifier.fillMaxSize()) { padding ->
                     MainScreen(
                         running = running,
@@ -83,11 +91,21 @@ class MainActivity : ComponentActivity() {
                         cellPermsGranted = cellPerms,
                         fsm = fsm,
                         decisionLog = decisionLog,
+                        rootAvailable = rootAvailable,
+                        appliedPath = appliedPath,
+                        reapplyCount = reapplyCount,
+                        reapplyStorm = reapplyStorm,
+                        realSwitchEnabled = realSwitchEnabled,
+                        conntrackAvailable = conntrackAvailable,
                         onStart = { RoutingForegroundService.start(this) },
                         onStop = { RoutingForegroundService.stop(this) },
                         onSetMode = { manualPath ->
                             RoutingForegroundService.setMode(this, manualPath)
                         },
+                        onSetRealSwitch = { enabled ->
+                            RoutingForegroundService.setRealSwitch(this, enabled)
+                        },
+                        onTeardown = { RoutingForegroundService.requestTeardown(this) },
                         modifier = Modifier.padding(padding),
                     )
                 }
@@ -131,9 +149,17 @@ private fun MainScreen(
     cellPermsGranted: Boolean,
     fsm: FsmState?,
     decisionLog: List<DecisionEvent>,
+    rootAvailable: Boolean,
+    appliedPath: NetworkPath?,
+    reapplyCount: Int,
+    reapplyStorm: Boolean,
+    realSwitchEnabled: Boolean,
+    conntrackAvailable: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onSetMode: (NetworkPath?) -> Unit,   // null=AUTO, WIFI/CELLULAR=MANUAL 고정
+    onSetRealSwitch: (Boolean) -> Unit,  // 실전환(root) 토글
+    onTeardown: () -> Unit,              // 원복(전체 규칙 해제)
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -170,6 +196,21 @@ private fun MainScreen(
 
         // FSM 상태 + AUTO/MANUAL 토글 (산출물 A §6·§11).
         FsmCard(fsm = fsm, running = running, onSetMode = onSetMode)
+
+        Spacer(Modifier.height(12.dp))
+
+        // Phase 3: root·실전환 제어 카드 (산출물 A §7·§11 — root 배너·applied·reapplyCount·원복·토글).
+        RootControlCard(
+            running = running,
+            rootAvailable = rootAvailable,
+            appliedPath = appliedPath,
+            reapplyCount = reapplyCount,
+            reapplyStorm = reapplyStorm,
+            realSwitchEnabled = realSwitchEnabled,
+            conntrackAvailable = conntrackAvailable,
+            onSetRealSwitch = onSetRealSwitch,
+            onTeardown = onTeardown,
+        )
 
         Spacer(Modifier.height(12.dp))
 
@@ -239,6 +280,92 @@ private fun FsmCard(
                     label = { Text("MANUAL 셀") },
                     enabled = running,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * root·실전환 제어 카드 (산출물 A §7·§11).
+ *
+ * - root 상태 배너: 미확보 시 "모니터 전용 모드"(F6) 경고.
+ * - 실전환(root) 토글: 기본 OFF(dry-run). ON 시 서비스가 setup+reconcile 수행(실기기에서만 실제 전환).
+ * - applied 경로·reapplyCount·conntrack 진단·재적용 폭풍 경고 표시.
+ * - 원복 버튼: 규칙 전체 해제(§7.2 teardown) → 폴스루 stock 복귀.
+ */
+@Composable
+private fun RootControlCard(
+    running: Boolean,
+    rootAvailable: Boolean,
+    appliedPath: NetworkPath?,
+    reapplyCount: Int,
+    reapplyStorm: Boolean,
+    realSwitchEnabled: Boolean,
+    conntrackAvailable: Boolean,
+    onSetRealSwitch: (Boolean) -> Unit,
+    onTeardown: () -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text("실전환 (root)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+
+            // root 상태 배너 (F6 모니터 전용).
+            if (running && !rootAvailable) {
+                Text(
+                    text = "root(su) 미확보 — 모니터 전용 모드입니다. 감지·판정·로깅은 동작하나 실제 전환은 불가합니다 (F6).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            }
+            MonoRow("root", if (rootAvailable) "확보됨" else "없음")
+            MonoRow("적용 경로", appliedPath?.let { pathLabel(it) } ?: "미적용 (폴스루)")
+            MonoRow("재적용", "$reapplyCount 회")
+            if (!conntrackAvailable) {
+                MonoRow("conntrack", "부재 — flush 생략 모드 (F11)")
+            }
+            if (reapplyStorm) {
+                Text(
+                    text = "재적용 폭풍 감지 (분당 >10회) — 외부 간섭 의심 (F8).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // 실전환(root) 활성화 토글 (기본 OFF=dry-run, 안전한 실기기 테스트 절차).
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "실전환(root) 활성화",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Switch(
+                    checked = realSwitchEnabled,
+                    onCheckedChange = { onSetRealSwitch(it) },
+                    enabled = running && rootAvailable,
+                )
+            }
+            Text(
+                text = if (realSwitchEnabled) "실제 커널 라우팅을 전환합니다." else "dry-run — 결정만 로깅하고 실제 전환은 하지 않습니다.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            // 원복 버튼 (§7.2 teardown).
+            OutlinedButton(
+                onClick = onTeardown,
+                enabled = running && rootAvailable,
+            ) {
+                Text("원복 (규칙 전체 해제)")
             }
         }
     }

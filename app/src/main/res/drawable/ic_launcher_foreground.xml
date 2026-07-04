@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 두 경로 전환을 상징하는 단순 화살표 마크 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,44h30v-10l16,16 -16,16v-10h-30z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M74,64h-30v10l-16,-16 16,-16v10h30z" />
+</vector>

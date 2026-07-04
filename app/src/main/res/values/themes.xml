@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose 앱 — Material3 기반. 액티비티 배경/시스템바만 지정하는 얇은 테마. -->
+    <style name="Theme.AdaptiveRouting" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

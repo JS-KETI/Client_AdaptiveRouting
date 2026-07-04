@@ -1,24 +1,36 @@
 package dev.jsketi.adaptiverouting.vm
 
 import androidx.lifecycle.ViewModel
-import kotlinx.coroutines.flow.MutableStateFlow
+import dev.jsketi.adaptiverouting.data.network.CellSignal
+import dev.jsketi.adaptiverouting.domain.model.NetworkPath
+import dev.jsketi.adaptiverouting.domain.model.PathQuality
+import dev.jsketi.adaptiverouting.service.DetectionState
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * 메인 화면 상태 보관. Phase 0에서는 서비스 시작/중지 요청 여부만 보유한다.
- * TODO(Phase 1+): FSM state·PathQuality·reapplyCount·root 상태를 StateFlow로 노출(산출물 A §11).
+ * 메인 화면 상태 보관 (산출물 A §11).
+ *
+ * Phase 1: 서비스가 [DetectionState](companion StateFlow)로 밀어넣는 감지 산출물을 그대로 노출한다.
+ * ViewModel 은 상태를 소유하지 않고 중계만 한다(서비스 프로세스 로컬 공유이므로 충분 — DetectionState 주석).
+ * TODO(Phase 3): FSM state·reapplyCount·root 상태·전환 로그 추가(산출물 A §11).
  */
 class MainViewModel : ViewModel() {
 
-    private val _serviceRunning = MutableStateFlow(false)
-    val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()
+    /** 서비스 감지 루프 기동 여부. */
+    val serviceRunning: StateFlow<Boolean> = DetectionState.running
 
-    fun onServiceStarted() {
-        _serviceRunning.value = true
-    }
+    /** 경로별 품질(Estimator 출력). */
+    val quality: StateFlow<Map<NetworkPath, PathQuality>> = DetectionState.quality
 
-    fun onServiceStopped() {
-        _serviceRunning.value = false
-    }
+    /** OS 기본 송신 경로. */
+    val osDefaultPath: StateFlow<NetworkPath?> = DetectionState.osDefaultPath
+
+    /** WiFi 원시 RSSI(dBm). */
+    val wifiRssiRaw: StateFlow<Int?> = DetectionState.wifiRssiRaw
+
+    /** 셀 원시 신호 요약. */
+    val cellSignalRaw: StateFlow<CellSignal?> = DetectionState.cellSignalRaw
+
+    /** 셀 메트릭 권한 충족 여부. */
+    val cellPermsGranted: StateFlow<Boolean> = DetectionState.cellPermsGranted
 }

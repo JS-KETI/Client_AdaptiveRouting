@@ -29,7 +29,6 @@ import dev.jsketi.adaptiverouting.data.probe.PathProber
 import dev.jsketi.adaptiverouting.data.root.BinaryCheck
 import dev.jsketi.adaptiverouting.data.root.LinkInfo
 import dev.jsketi.adaptiverouting.data.root.RootRouteSwitcher
-import dev.jsketi.adaptiverouting.data.root.RouteCommands
 import dev.jsketi.adaptiverouting.data.root.SuRootShell
 import dev.jsketi.adaptiverouting.data.root.SwitchEvent
 import dev.jsketi.adaptiverouting.domain.model.NetworkPath
@@ -81,7 +80,9 @@ class RoutingForegroundService : Service() {
     private var switcher: RootRouteSwitcher? = null
     // 바이너리 점검 결과 홀더(§7.7·F11). 비동기 점검 완료 전까지 보수적 기본값(전부 존재)을 쓴다.
     // @Volatile: IO 코루틴이 쓰고 switcher(IO)가 읽는다 — 단일 참조 교체라 volatile 로 충분.
-    @Volatile private var binaryHolder: BinaryCheck = BinaryCheck(ip = true, iptables = true, conntrack = true, sysctl = true)
+    // 비동기 점검 완료 전 보수적 기본값(전부 존재 가정 — 확장 탐색이 늦게 끝나도 전환이 정리 단계를 건너뛰지 않게).
+    @Volatile private var binaryHolder: BinaryCheck =
+        BinaryCheck(ip = true, iptables = true, sysctl = true, conntrackInvocation = "conntrack", ssInvocation = "ss")
 
     private var started = false
 
@@ -309,7 +310,8 @@ class RoutingForegroundService : Service() {
             val binaries = checkBinaries(shell)
             binaryHolder = binaries
             DetectionState.updateConntrackAvailable(binaries.conntrack)
-            Log.i(TAG, "바이너리 점검 — ip=${binaries.ip} iptables=${binaries.iptables} conntrack=${binaries.conntrack} sysctl=${binaries.sysctl}")
+            Log.i(TAG, "바이너리 점검 — ip=${binaries.ip} iptables=${binaries.iptables} sysctl=${binaries.sysctl} " +
+                "conntrack=${binaries.conntrackInvocation ?: "부재"} ss=${binaries.ssInvocation ?: "부재(F11)"}")
 
             if (DetectionState.realSwitchEnabled.value && shell.available.value) {
                 sw.setup()
@@ -385,15 +387,14 @@ class RoutingForegroundService : Service() {
         )
     }
 
-    /** 시작 시 1회 바이너리 점검(§7.7·F11). su 없으면 첫 exec 가 sessionError → 전부 false(모니터 전용 F6). */
-    private suspend fun checkBinaries(shell: dev.jsketi.adaptiverouting.data.root.RootShell): BinaryCheck = withContext(Dispatchers.IO) {
-        // su 세션은 첫 exec 시 생성 시도된다. command -v 로 각 바이너리 존재 확인(§7.7).
-        val ip = shell.exec(RouteCommands.commandExists("ip")).ok
-        val iptables = shell.exec(RouteCommands.commandExists("iptables")).ok
-        val conntrack = shell.exec(RouteCommands.commandExists("conntrack")).ok
-        val sysctl = shell.exec(RouteCommands.commandExists("sysctl")).ok
-        BinaryCheck(ip = ip, iptables = iptables, conntrack = conntrack, sysctl = sysctl)
-    }
+    /**
+     * 시작 시 1회 바이너리 점검·확장 탐색(§7.7·F11). su 없으면 첫 exec 가 sessionError → 전부 false/null(F6).
+     * conntrack 대체 경로(vendor/xbin/Magisk)·busybox·ss fallback 탐색은 [BinaryResolver] 가 담당(순수 로직 위임).
+     */
+    private suspend fun checkBinaries(shell: dev.jsketi.adaptiverouting.data.root.RootShell): BinaryCheck =
+        withContext(Dispatchers.IO) {
+            dev.jsketi.adaptiverouting.data.root.BinaryResolver.resolve(shell)
+        }
 
     /** 감지+판정+전환 계층 정리 — 기동 역순 (MoQ stop() 정리 패턴). 종료 시 teardown(규칙 원복, §9). */
     private fun stopDetection() {

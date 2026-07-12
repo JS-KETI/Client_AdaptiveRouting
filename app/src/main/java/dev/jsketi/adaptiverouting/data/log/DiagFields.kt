@@ -75,7 +75,8 @@ internal object DiagFields {
             "iface" to ev.iface, "gateway" to ev.gateway, "reason" to ev.reason,
         )
         is SwitchEvent.Verified -> listOf(
-            "type" to "Verified", "target" to ev.target.name, "iface" to ev.iface, "reason" to ev.reason,
+            "type" to "Verified", "target" to ev.target.name, "iface" to ev.iface,
+            "reason" to ev.reason, "gapMs" to ev.gapMs,
         )
         is SwitchEvent.Failed -> listOf(
             "type" to "Failed", "target" to ev.target.name,

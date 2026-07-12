@@ -117,4 +117,39 @@ class RouteParsersTest {
         assertNull(RouteParsers.parseRouteGetDev("8.8.8.8 unreachable"))
         assertNull(RouteParsers.parseRouteGetDev(""))
     }
+
+    // ── conntrack 확장 탐색 파싱 (§7.7·F11) ──
+
+    @Test
+    fun `ls 출력에서 첫 유효 절대경로 추출`() {
+        val ls = """
+            /system/xbin/conntrack
+            /data/adb/modules/conntrack-tools/system/bin/conntrack
+        """.trimIndent()
+        assertEquals("/system/xbin/conntrack", RouteParsers.firstExistingPath(ls))
+    }
+
+    @Test
+    fun `ls 빈 출력이면 null (후보 없음)`() {
+        assertNull(RouteParsers.firstExistingPath(""))
+        assertNull(RouteParsers.firstExistingPath("   \n "))
+    }
+
+    @Test
+    fun `ls 출력의 상대경로·주입 문자열은 건너뜀`() {
+        // 절대경로(/시작)가 아니거나 주입 가드 위반(공백·메타문자) 줄은 스킵.
+        val dirty = """
+            conntrack: No such file or directory
+            /system/bin/conntrack; rm -rf /
+            /vendor/bin/conntrack
+        """.trimIndent()
+        assertEquals("/vendor/bin/conntrack", RouteParsers.firstExistingPath(dirty))
+    }
+
+    @Test
+    fun `busybox applet 존재 판정 - not found 신호로 부재 인식`() {
+        assertTrue(RouteParsers.busyboxAppletPresent("BusyBox v1.36 usage: conntrack ...", 0))
+        assertFalse(RouteParsers.busyboxAppletPresent("conntrack: applet not found", 127))
+        assertFalse(RouteParsers.busyboxAppletPresent("/system/bin/sh: busybox: not found", 127))
+    }
 }

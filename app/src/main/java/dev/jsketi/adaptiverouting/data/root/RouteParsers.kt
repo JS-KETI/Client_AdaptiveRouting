@@ -108,4 +108,27 @@ object RouteParsers {
         val devIdx = tokens.indexOf("dev")
         return if (devIdx >= 0 && devIdx + 1 < tokens.size) tokens[devIdx + 1] else null
     }
+
+    // ────────────────────────── conntrack 확장 탐색 파싱 (§7.7·F11) ──────────────────────────
+
+    /**
+     * `ls -d <후보들>` 출력에서 **첫 유효 절대경로** 1건 추출(§7.7 conntrack 대체 경로 탐색).
+     * ls 는 존재하는 경로만 한 줄씩 출력한다(에러는 `2>/dev/null` 로 폐기). 절대경로(`/` 시작) +
+     * 주입 가드([RouteCommands.Guard.isPath]) 통과 줄만 취한다 — 셸 출력 유래 문자열의 방어.
+     * 없으면 null(생략/다음 후보로).
+     */
+    fun firstExistingPath(output: String): String? =
+        output.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("/") && RouteCommands.Guard.isPath(it) }
+
+    /**
+     * `busybox <applet> --help` 출력으로 applet **존재만** 판정(§7.7). busybox 는 미컴파일 applet 에
+     * "applet not found" 를 낸다(busybox 자체 부재면 셸이 "not found"). 그 신호가 없으면 존재로 본다
+     * (best-effort — `--help` 의 rc 는 applet마다 0/1 편차라 무시하고 출력 텍스트로 판정).
+     */
+    fun busyboxAppletPresent(output: String, @Suppress("UNUSED_PARAMETER") exitCode: Int): Boolean {
+        val o = output.lowercase()
+        return !(o.contains("applet not found") || o.contains("not found") || o.contains("no such file"))
+    }
 }

@@ -2,6 +2,7 @@ package dev.jsketi.adaptiverouting.data.root
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -97,5 +98,65 @@ class RouteCommandsTest {
     @Test
     fun `command -v 바이너리 점검 문자열`() {
         assertEquals("command -v conntrack", RouteCommands.commandExists("conntrack"))
+        assertEquals("command -v ss", RouteCommands.commandExists("ss"))
+        assertEquals("command -v busybox", RouteCommands.commandExists("busybox"))
+    }
+
+    // ── conntrack 확장 탐색·ss fallback 명령 문자열 (§7.7·§7.4-4 B) ──
+
+    @Test
+    fun `conntrackFlush - 기본·절대경로·busybox 호출형`() {
+        assertEquals("conntrack -F", RouteCommands.conntrackFlush())
+        assertEquals("conntrack -F", RouteCommands.conntrackFlush("conntrack"))
+        assertEquals("/data/adb/modules/conntrack/system/bin/conntrack -F",
+            RouteCommands.conntrackFlush("/data/adb/modules/conntrack/system/bin/conntrack"))
+        assertEquals("busybox conntrack -F", RouteCommands.conntrackFlush("busybox conntrack"))
+    }
+
+    @Test
+    fun `ssKill - 기본 established·상태 상수화`() {
+        assertEquals("ss -K state established", RouteCommands.ssKill())
+        assertEquals("ss -K state established", RouteCommands.ssKill("ss", RouteCommands.SS_KILL_STATE))
+        assertEquals("ss -K state connected", RouteCommands.ssKill("ss", "connected"))
+    }
+
+    @Test
+    fun `sessionFlushCommand - conntrack 우선 ss 차선 둘다없으면 생략`() {
+        // 1) conntrack 발견 → conntrack -F (ss 있어도 conntrack 우선).
+        assertEquals("conntrack -F", RouteCommands.sessionFlushCommand("conntrack", "ss"))
+        assertEquals("/vendor/bin/conntrack -F", RouteCommands.sessionFlushCommand("/vendor/bin/conntrack", null))
+        // 2) conntrack 부재·ss 존재 → ss -K.
+        assertEquals("ss -K state established", RouteCommands.sessionFlushCommand(null, "ss"))
+        // 3) 둘 다 부재 → null(생략, F11).
+        assertNull(RouteCommands.sessionFlushCommand(null, null))
+    }
+
+    @Test
+    fun `주입 가드 - 악성 conntrack 호출형 거부(명령 미생성)`() {
+        for (bad in listOf("conntrack; rm -rf /", "conntrack\$(id)", "/bin/conntrack|nc", "a b c", "conntrack&", "ct`id`")) {
+            assertThrows("악성 호출형 '$bad' 거부", IllegalArgumentException::class.java) {
+                RouteCommands.conntrackFlush(bad)
+            }
+        }
+        assertFalse(RouteCommands.Guard.isBinaryInvocation("conntrack; reboot"))
+        assertFalse(RouteCommands.Guard.isBinaryInvocation("a b c"))
+        assertTrue(RouteCommands.Guard.isBinaryInvocation("conntrack"))
+        assertTrue(RouteCommands.Guard.isBinaryInvocation("/system/xbin/conntrack"))
+        assertTrue(RouteCommands.Guard.isBinaryInvocation("busybox conntrack"))
+    }
+
+    @Test
+    fun `lsExisting - 후보 절대경로 + Magisk 글롭 ls 한 번`() {
+        val cmd = RouteCommands.lsExisting(RouteCommands.CONNTRACK_PATHS, RouteCommands.CONNTRACK_MODULE_GLOB)
+        assertEquals(
+            "ls -d /system/bin/conntrack /system/xbin/conntrack /vendor/bin/conntrack " +
+                "/data/adb/modules/*/system/bin/conntrack 2>/dev/null",
+            cmd,
+        )
+    }
+
+    @Test
+    fun `busyboxApplet - help 로 존재만 확인`() {
+        assertEquals("busybox conntrack --help", RouteCommands.busyboxApplet("conntrack"))
     }
 }

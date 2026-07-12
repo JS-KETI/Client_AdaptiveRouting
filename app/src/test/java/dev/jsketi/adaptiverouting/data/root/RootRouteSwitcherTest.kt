@@ -20,8 +20,12 @@ import org.junit.Test
  */
 class RootRouteSwitcherTest {
 
-    private val allBinaries = BinaryCheck(ip = true, iptables = true, conntrack = true, sysctl = true)
-    private val noConntrack = BinaryCheck(ip = true, iptables = true, conntrack = false, sysctl = true)
+    // conntrack 발견(시스템 PATH) — CONNTRACK 단계는 conntrack -F.
+    private val allBinaries = BinaryCheck(ip = true, iptables = true, sysctl = true, conntrackInvocation = "conntrack")
+    // conntrack·ss 모두 부재 — 정리 생략(F11).
+    private val noConntrack = BinaryCheck(ip = true, iptables = true, sysctl = true)
+    // conntrack 부재·ss 존재 — 정리는 ss -K(폰 자체 소켓 fallback, §7.4-4 B).
+    private val ssOnly = BinaryCheck(ip = true, iptables = true, sysctl = true, ssInvocation = "ss")
 
     private fun ok(rtt: Double = 30.0) =
         ProbeResult(ts = 0L, path = NetworkPath.WIFI, seq = 0, rttMs = rtt, timeout = false)
@@ -159,6 +163,53 @@ class RootRouteSwitcherTest {
         val result = sw.apply(NetworkPath.WIFI, "전환")
         assertEquals(SwitchResult.SUCCESS, result)
         assertFalse("conntrack 부재 → -F 생략", shell.executed.any { it == "conntrack -F" })
+        assertFalse("ss도 부재 → ss -K 생략", shell.executed.any { it.startsWith("ss -K") })
+    }
+
+    // ────────────────────────── ss -K fallback (§7.4-4 B) ──────────────────────────
+
+    @Test
+    fun `conntrack 부재·ss 존재면 CONNTRACK 단계가 ss -K fallback·순서 유지`() = runBlocking {
+        val shell = FakeRootShell { cmd ->
+            when {
+                cmd.startsWith("ip route get") -> ShellResult("8.8.8.8 dev wlan0", 0)
+                cmd.startsWith("ip route show table") -> ShellResult("default via 10.0.0.1 dev rmnet_data0", 0)
+                else -> ShellResult("", 0)
+            }
+        }
+        val sw = switcher(shell, binaries = ssOnly)
+        assertEquals(SwitchResult.SUCCESS, sw.apply(NetworkPath.WIFI, "전환"))
+
+        val exec = shell.executed
+        assertFalse("conntrack -F 미실행", exec.any { it == "conntrack -F" })
+        val idxRoute = exec.indexOfFirst { it.startsWith("ip route replace default via") }
+        val idxSs = exec.indexOfFirst { it == "ss -K state established" }
+        val idxVerify = exec.indexOfFirst { it.startsWith("ip route get") }
+        assertTrue("ss -K 실행됨", idxSs >= 0)
+        assertTrue("ROUTE→ss-K 순서(make-before-break)", idxRoute in 0 until idxSs)
+        assertTrue("ss-K→VERIFY 순서", idxSs < idxVerify)
+    }
+
+    // ────────────────────────── 전환 갭 로깅 (§7.4 gapMs) ──────────────────────────
+
+    @Test
+    fun `Verified 이벤트에 전환 갭 gapMs 집계 - ROUTE 시작~VERIFY 성공`() = runBlocking {
+        val shell = FakeRootShell { cmd ->
+            when {
+                cmd.startsWith("ip route get") -> ShellResult("8.8.8.8 dev wlan0", 0)
+                cmd.startsWith("ip route show table") -> ShellResult("default via 10.0.0.1 dev rmnet_data0", 0)
+                else -> ShellResult("", 0)
+            }
+        }
+        // nowMs 는 apply 성공 경로에서 (ROUTE 시작, VERIFY 성공) 순으로 호출된다. 100→380 → gap 280.
+        val times = longArrayOf(100L, 380L)
+        var call = 0
+        val events = mutableListOf<SwitchEvent>()
+        val sw = switcher(shell, events = events, nowMs = { times[(call++).coerceAtMost(times.size - 1)] })
+
+        assertEquals(SwitchResult.SUCCESS, sw.apply(NetworkPath.WIFI, "전환"))
+        val verified = events.filterIsInstance<SwitchEvent.Verified>().single()
+        assertEquals("gapMs = VERIFY성공(380) − ROUTE시작(100)", 280L, verified.gapMs)
     }
 
     // ────────────────────────── ROUTE 명령 실패 (§7.4-3·F1) ──────────────────────────

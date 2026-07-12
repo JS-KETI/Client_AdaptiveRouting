@@ -82,19 +82,34 @@ data class DesiredState(
 }
 
 /**
- * 시작 시 바이너리 점검 결과 (산출물 A §7.7·F11). conntrack 부재 → flush 생략 모드.
+ * 시작 시 바이너리 점검·탐색 결과 (산출물 A §7.7·F11). 전환 갭 최소화를 위해 conntrack 를 시스템 PATH
+ * 뿐 아니라 대체 경로·Magisk 모듈·busybox applet 까지 확장 탐색하고([BinaryResolver]), 끝내 없을 때를
+ * 대비해 iproute2 `ss` 존재도 함께 담는다(§7.4-4 B fallback).
  *
- * @param ip·iptables·conntrack·sysctl 각 바이너리 존재 여부.
+ * @param ip·iptables·sysctl 각 바이너리 존재 여부(command -v).
+ * @param conntrackInvocation 발견된 conntrack 호출형("conntrack"·절대경로·"busybox conntrack"), 부재 시 null.
+ * @param ssInvocation        발견된 ss 호출형(보통 "ss"), 부재 시 null. conntrack 부재 시 폰 자체 소켓 종료용.
  */
 data class BinaryCheck(
     val ip: Boolean,
     val iptables: Boolean,
-    val conntrack: Boolean,
     val sysctl: Boolean,
+    val conntrackInvocation: String? = null,
+    val ssInvocation: String? = null,
 ) {
     /** ip 는 필수(전환 자체 불가면 전환 무의미). iptables 는 Phase 3 폰 전환엔 불요(NAT=Phase 4). */
     val canSwitch: Boolean get() = ip
 
-    /** conntrack 부재 → flush 생략 모드(F11). */
-    val conntrackFlushEnabled: Boolean get() = conntrack
+    /** conntrack 발견 여부(UI 진단 F11 — false 면 flush 생략/ss fallback 모드). */
+    val conntrack: Boolean get() = conntrackInvocation != null
+
+    /** ss 발견 여부(conntrack 부재 시 fallback 가용). */
+    val ss: Boolean get() = ssInvocation != null
+
+    /**
+     * 전환 CONNTRACK 단계(§7.4-4)에서 실행할 세션 정리 명령. conntrack -F > ss -K > null(생략) 우선순위를
+     * [RouteCommands.sessionFlushCommand](순수) 에 위임한다. null 이면 현행 F11(생략).
+     */
+    fun sessionFlushCommand(): String? =
+        RouteCommands.sessionFlushCommand(conntrackInvocation, ssInvocation)
 }

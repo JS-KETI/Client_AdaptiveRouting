@@ -29,8 +29,9 @@ import kotlinx.coroutines.sync.withLock
  * @param handlePresent 경로별 핸들 존재(WarmKeeper.networkFor != null) — PREFLIGHT 게이트(§7.4-1).
  * @param probeOnce    바인딩 왕복 프로브(§7.4-1 PREFLIGHT — 대상 경로를 핸들 바인딩으로 측정). PathProber.probeOnce.
  * @param probeUnbound 비바인딩 왕복 프로브(§7.4-5c VERIFY(c) — 현 커널 라우팅 실측). PathProber.probeUnbound.
- * @param binaries     시작 바이너리 점검 결과 공급(§7.7·F11). conntrack 부재 시 flush 생략. 공급자로 받아
- *                     점검이 비동기로 늦게 끝나도(메인스레드 ANR 회피) 실행 시점에 최신값을 읽는다.
+ * @param binaries     시작 바이너리 점검·탐색 결과 공급(§7.7·F11). CONNTRACK 단계는 conntrack -F > ss -K >
+ *                     생략 순으로 자동 선택(BinaryCheck.sessionFlushCommand). 공급자로 받아 점검이 비동기로
+ *                     늦게 끝나도(메인스레드 ANR 회피) 실행 시점에 최신값을 읽는다.
  * @param nowMs        벽시계(테스트 주입).
  * @param onEvent      전환·재적용·가드·storm 이벤트 방출(§10).
  */
@@ -131,6 +132,11 @@ class RootRouteSwitcher(
         val snapshot = shell.exec(RouteCommands.routeShowTable()).let { if (it.ok) it.stdout else "" }
 
         // ── 3 ROUTE: default 경로 교체(§7.4-3, LinkProperties route 형태 그대로) ──
+        //   make-before-break 보장: `ip route replace` 는 **원자적 교체**(delete+add 아님 — 커널 RTM_NEWROUTE
+        //   NLM_F_REPLACE)라 table 900 의 default 가 **한 순간도 비지 않는다**. 따라서 새 연결은 전환 중에도
+        //   공백 없이 신경로로 이어진다(§7.4 전환 갭 최소화의 핵심 근거, gap≈0).
+        //   전환 갭(gapMs) 계측 시작점 = ROUTE 시작(§7.4 다운타임 목표 <300ms 대조).
+        val routeStartMs = nowMs()
         val routeCmd = RouteCommands.routeReplaceDefault(link.iface, link.gateway)
         val route = shell.exec(routeCmd)
         onEvent(SwitchEvent.Applied(target, link.iface, link.gateway, reason))
@@ -142,21 +148,29 @@ class RootRouteSwitcher(
             return SwitchResult.APPLY_FAIL
         }
 
-        // ── 4 CONNTRACK: 낡은 NAT 매핑 제거(§7.4-4). conntrack 부재면 생략(F11) ──
-        if (binaries().conntrackFlushEnabled) shell.exec(RouteCommands.conntrackFlush())
+        // ── 4 CONNTRACK: 낡은 세션/NAT 매핑 정리(§7.4-4) ──
+        //   순서 근거(§7.4·make-before-break): 정리는 **새 경로 선 적용(ROUTE 직후)·VERIFY 앞**이 맞다.
+        //   route replace 가 atomic 이라 새 연결엔 갭이 없고(위 3단계), 이 단계는 구경로에 **고착된 기존
+        //   연결·낡은 NAT 매핑**을 털어 신경로로 재수렴시킨다. VERIFY(c) 비바인딩 프로브가 이 정리 **후**
+        //   상태를 실측해야 "정리 결과까지 반영된" 도달성이 검증된다(정리를 VERIFY 뒤로 미루면 성공 판정
+        //   직후 세션이 다시 흔들려 부정확). → 설계 문서 순서(3 ROUTE→4 CONNTRACK→5 VERIFY) 유지가 타당.
+        //   명령 선택: conntrack -F(발견 시, 폰+NAT) > ss -K(부재+ss, 폰 자체 소켓 한정 best-effort) > 생략(F11).
+        //   rc 무시(best-effort — 실패해도 전환 성패엔 무영향, 커널 미지원 등은 로그만).
+        binaries().sessionFlushCommand()?.let { shell.exec(it) }
 
         // ── 5 VERIFY: (a) ip route get dev==iface, (c) 비바인딩 프로브 OK(§7.4-5) ──
         //    (b) PC forward 경로·(d) STUN 은 Phase 4 범위(지침 ※) — 여기서는 (a)(c)만.
         val verified = verify(target, link.iface)
         if (verified) {
-            // ── 6a 성공(§7.4-6a) ──
+            // ── 6a 성공(§7.4-6a) ── 전환 갭 = VERIFY 성공 − ROUTE 시작(단계별 SHELL durationMs 를 한 값으로 집계).
+            val gapMs = nowMs() - routeStartMs
             desired = DesiredState(
                 targetPath = target, iface = link.iface, gateway = link.gateway,
                 ipForward = true,
             )
             _applied.value = target
-            onEvent(SwitchEvent.Verified(target, link.iface, reason))
-            Log.i(TAG, "SWITCH_VERIFIED target=$target dev=${link.iface}")
+            onEvent(SwitchEvent.Verified(target, link.iface, reason, gapMs))
+            Log.i(TAG, "SWITCH_VERIFIED target=$target dev=${link.iface} gapMs=$gapMs")
             return SwitchResult.SUCCESS
         }
 
@@ -195,7 +209,8 @@ class RootRouteSwitcher(
             // 스냅샷 없음/불량 → table 900 비워 stock 폴스루로 복귀(fail-open, §1).
             shell.exec(RouteCommands.routeFlushTable())
         }
-        if (binaries().conntrackFlushEnabled) shell.exec(RouteCommands.conntrackFlush())
+        // 복원 경로에서도 낡은 세션 정리(§7.4-6b) — apply 와 동일 우선순위(conntrack -F > ss -K > 생략).
+        binaries().sessionFlushCommand()?.let { shell.exec(it) }
         onEvent(SwitchEvent.RolledBack(target))
     }
 
@@ -282,7 +297,8 @@ sealed interface SwitchEvent {
     data class Setup(val ok: Boolean) : SwitchEvent
     data object Teardown : SwitchEvent
     data class Applied(val target: NetworkPath, val iface: String, val gateway: String?, val reason: String) : SwitchEvent
-    data class Verified(val target: NetworkPath, val iface: String, val reason: String) : SwitchEvent
+    /** @param gapMs 전환 갭(ROUTE 시작~VERIFY 성공, ms) — 진단 집계용(§7.4 다운타임 목표 <300ms 대조). */
+    data class Verified(val target: NetworkPath, val iface: String, val reason: String, val gapMs: Long) : SwitchEvent
     data class Failed(val target: NetworkPath, val result: SwitchResult, val detail: String) : SwitchEvent
     data class RolledBack(val target: NetworkPath) : SwitchEvent
     data class GuardRejected(val target: NetworkPath, val iface: String?, val gateway: String?) : SwitchEvent

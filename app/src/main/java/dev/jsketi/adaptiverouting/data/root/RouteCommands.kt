@@ -15,10 +15,10 @@ package dev.jsketi.adaptiverouting.data.root
  * 검증 실패 시 [IllegalArgumentException] 을 던져 **명령을 생성조차 하지 않는다**(호출부가 이벤트 기록 후 미실행).
  * iface: `[a-z0-9_.-]+` 화이트리스트, IPv4: 4옥텟 0~255. 셸 메타문자(;·&·|·$·백틱·공백)는 화이트리스트에서 원천 배제.
  *
- * ## Phase 4 확장 여지 (지침 ※)
- * pref 1000 iif <tether> 규칙·NAT 체인(ADAPT_NAT MASQUERADE)·DNAT/MSS·IPv6 차단은 Phase 4 범위다.
- * 여기서는 pref 1010(from all) + table 900 default + (선택) ip_forward 만 다루고, 나머지는
- * [DesiredState] 의 확장 필드(natInstall 등)로 자리만 남긴다.
+ * ## Phase 4 — 테더링 통합 (§7.3·§8)
+ * pref 1000 iif <tether> 규칙 + ADAPT_NAT(MASQUERADE) + ADAPT_FWD + 테더 발 DNS DNAT + MSS 클램프 +
+ * IPv6 차단. PC(테더) 트래픽도 table 900 을 타게 해 전환이 PC 까지 따라가게 한다. 스캐폴딩은 테더가
+ * 붙으면 1회 설치(멱등)되고, 실제 전환은 기존 table 900 default 교체가 폰·PC 를 함께 처리한다.
  */
 object RouteCommands {
 
@@ -27,6 +27,18 @@ object RouteCommands {
 
     /** 폰 자체 트래픽(시스템 전체 전환) 규칙 우선순위(§7.2 pref 1010 from all). */
     const val PREF_FROM_ALL = 1010
+
+    /** PC(테더) 발 forward 트래픽 규칙 우선순위(§7.2 pref 1000 iif <tether>). pref 1010 보다 앞. */
+    const val PREF_IIF_TETHER = 1000
+
+    /** 본 앱 소유 NAT 체인(§7.3). netd 의 tetherctrl_* 체인과 병존(POSTROUTING 앞순위 삽입). */
+    const val NAT_CHAIN = "ADAPT_NAT"
+
+    /** 본 앱 소유 forward 체인(§7.3). netd 체인과 병존. */
+    const val FWD_CHAIN = "ADAPT_FWD"
+
+    /** 테더 발 DNS(53) DNAT 기본 목적지(§7.3 — WiFi 사설 DNS 의 셀 경로 도달불가 문제 회피). 설정 가능. */
+    const val DEFAULT_DNS_RESOLVER = "8.8.8.8"
 
     /**
      * 인자 주입 가드 (§13). iface명·IPv4 형식만 통과시킨다. 셸 미경유가 원칙이나(소켓 API), ip/iptables 는
@@ -202,6 +214,149 @@ object RouteCommands {
 
     /** 테이블 900 경로 덤프(§7.6 reconcile). 파서가 default 경로의 iface·gw 를 대조. */
     fun routeShowTable(): String = "ip route show table $TABLE"
+
+    // ══════════════════════════ Phase 4 — 테더링 통합 (§7.3·§8) ══════════════════════════
+    //
+    // 설계 요지: 전환(table 900 default 교체)은 이미 폰(pref 1010)·PC(pref 1000)를 함께 처리하므로,
+    // Phase 4 는 "테더가 붙으면 NAT/forward/DNAT/MSS/pref1000 스캐폴딩을 1회 설치"하는 것이 전부다.
+    // 실제 전환 시퀀스(apply)는 무변경. 아래 명령들은 전부 멱등하게 설계(setup 전 청소 후 추가 / -C 체크).
+
+    // ── pref 1000: PC(테더) 발 트래픽도 table 900 을 타게 (§7.2·§7.3) ──
+
+    /** PC 발 forward 트래픽 규칙 추가(§7.3 pref 1000 iif <tether> lookup 900). tether 는 [Guard] 검증. */
+    fun ruleAddIifTether(tetherIface: String): String {
+        val t = Guard.requireIface(tetherIface)
+        return "ip rule add pref $PREF_IIF_TETHER iif $t lookup $TABLE"
+    }
+
+    /** pref 1000 규칙 삭제(멱등 청소·원복). 규칙 없으면 RC≠0 무해. */
+    fun ruleDelIifTether(): String = "ip rule del pref $PREF_IIF_TETHER"
+
+    // ── ADAPT_NAT / ADAPT_FWD 체인 (§7.3, netd 체인과 병존) ──
+
+    /** ADAPT_NAT 체인 생성(멱등 — 존재 시 RC≠0 무해). */
+    fun natChainNew(): String = "iptables -t nat -N $NAT_CHAIN"
+
+    /** ADAPT_NAT 를 POSTROUTING 앞순위(1)에 삽입(멱등 청소 후 삽입은 호출부가 -D 로 보장). */
+    fun natChainLink(): String = "iptables -t nat -I POSTROUTING 1 -j $NAT_CHAIN"
+
+    /** POSTROUTING 에서 ADAPT_NAT 링크 제거(원복/멱등 청소). */
+    fun natChainUnlink(): String = "iptables -t nat -D POSTROUTING -j $NAT_CHAIN"
+
+    /** ADAPT_NAT 체인 비우기(원복). */
+    fun natChainFlush(): String = "iptables -t nat -F $NAT_CHAIN"
+
+    /** ADAPT_NAT 체인 삭제(원복 — flush 후). */
+    fun natChainDelete(): String = "iptables -t nat -X $NAT_CHAIN"
+
+    /**
+     * 업스트림 iface 로 나가는 forward 트래픽 MASQUERADE(§7.3). WiFi·셀 각각 1줄씩 설치해 전환과 무관하게
+     * 두 업스트림 모두 커버(전환 시 NAT 재설정 불필요). @param upstreamIface wlan0/rmnet* 등(검증됨).
+     */
+    fun natMasquerade(upstreamIface: String): String {
+        val up = Guard.requireIface(upstreamIface)
+        return "iptables -t nat -A $NAT_CHAIN -o $up -j MASQUERADE"
+    }
+
+    /** ADAPT_FWD 체인 생성(멱등). */
+    fun fwdChainNew(): String = "iptables -N $FWD_CHAIN"
+
+    /** ADAPT_FWD 를 FORWARD 앞순위(1)에 삽입. */
+    fun fwdChainLink(): String = "iptables -I FORWARD 1 -j $FWD_CHAIN"
+
+    /** FORWARD 에서 ADAPT_FWD 링크 제거(원복). */
+    fun fwdChainUnlink(): String = "iptables -D FORWARD -j $FWD_CHAIN"
+
+    /** ADAPT_FWD 체인 비우기(원복). */
+    fun fwdChainFlush(): String = "iptables -F $FWD_CHAIN"
+
+    /** ADAPT_FWD 체인 삭제(원복). */
+    fun fwdChainDelete(): String = "iptables -X $FWD_CHAIN"
+
+    /** 테더→업스트림 신규 forward 허용(§7.3). 역방향은 [fwdEstablished] 가 처리. */
+    fun fwdAcceptTetherToUpstream(tetherIface: String, upstreamIface: String): String {
+        val t = Guard.requireIface(tetherIface)
+        val up = Guard.requireIface(upstreamIface)
+        return "iptables -A $FWD_CHAIN -i $t -o $up -j ACCEPT"
+    }
+
+    /** 기확립/연관 세션 양방향 허용(§7.3). 업스트림→테더 응답 경로 포함. */
+    fun fwdEstablished(): String =
+        "iptables -A $FWD_CHAIN -m state --state ESTABLISHED,RELATED -j ACCEPT"
+
+    // ── 테더 발 DNS DNAT (§7.3 — WiFi 사설 DNS 의 셀 경로 도달불가 회피) ──
+
+    /**
+     * 테더에서 나가는 DNS(53) 질의를 공용 리졸버로 DNAT(§7.3). udp/tcp 각각. PC 는 폰 dnsmasq 가 준
+     * 사설 DNS(예: 192.168.x.1)를 쓰는데, 셀로 전환하면 그 주소가 도달 불가 → 이름해석 붕괴. 강제 우회.
+     * @param proto "udp" 또는 "tcp". @param resolver 목적지 IPv4(검증됨).
+     */
+    fun dnsDnat(tetherIface: String, proto: String, resolver: String = DEFAULT_DNS_RESOLVER): String {
+        val t = Guard.requireIface(tetherIface)
+        require(proto == "udp" || proto == "tcp") { "허용되지 않은 proto: '$proto'" }
+        val r = Guard.requireIpv4(resolver)
+        return "iptables -t nat -A PREROUTING -i $t -p $proto --dport 53 -j DNAT --to-destination $r"
+    }
+
+    /** 테더 발 DNS DNAT 제거(원복·멱등 청소). @param proto udp/tcp. */
+    fun dnsDnatDel(tetherIface: String, proto: String, resolver: String = DEFAULT_DNS_RESOLVER): String {
+        val t = Guard.requireIface(tetherIface)
+        require(proto == "udp" || proto == "tcp") { "허용되지 않은 proto: '$proto'" }
+        val r = Guard.requireIpv4(resolver)
+        return "iptables -t nat -D PREROUTING -i $t -p $proto --dport 53 -j DNAT --to-destination $r"
+    }
+
+    // ── MSS 클램프 (§7.3 — 셀 MTU~1400 vs WiFi 1500, PMTU 블랙홀 방지) ──
+
+    /** TCP SYN 의 MSS 를 경로 PMTU 에 맞춰 클램프(§7.3). mangle FORWARD. */
+    fun mssClampAdd(): String =
+        "iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"
+
+    /** MSS 클램프 제거(원복·멱등 청소). */
+    fun mssClampDel(): String =
+        "iptables -t mangle -D FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"
+
+    // ── IPv6 차단 (§7.5 — 테더 v6 를 살려두면 PC 가 v6 로 전환을 우회) ──
+
+    /** 테더 IF 의 v6 forward 차단(§7.5 초기 v4 전용 운용). PC 가 v4 로 동작하게 강제. */
+    fun ip6ForwardDrop(tetherIface: String): String {
+        val t = Guard.requireIface(tetherIface)
+        return "ip6tables -A FORWARD -i $t -j DROP"
+    }
+
+    /** 테더 v6 차단 제거(원복). */
+    fun ip6ForwardDropDel(tetherIface: String): String {
+        val t = Guard.requireIface(tetherIface)
+        return "ip6tables -D FORWARD -i $t -j DROP"
+    }
+
+    // ── reconcile 파싱 입력 (§7.6, Phase 4) ──
+
+    /** nat 테이블 규칙 덤프(§7.6 — ADAPT_NAT 체인·링크·MASQUERADE·DNAT 존재 대조). */
+    fun natRulesShow(): String = "iptables -t nat -S"
+
+    /** filter 테이블 규칙 덤프(§7.6 — ADAPT_FWD 체인·링크 존재 대조). */
+    fun filterRulesShow(): String = "iptables -S"
+
+    // ── VERIFY(b): PC forward 경로 확인 (§7.4-5b) ──
+
+    /**
+     * PC(테더) 발 트래픽이 실제 대상 iface 로 나가는지 커널 라우팅으로 확인(§7.4-5b).
+     * `ip route get <target> from <pcIp> iif <tether>` 의 dev 가 대상 iface 인지 파서로 대조.
+     * @param pcIp PC 의 테더 대역 IP(검증됨). @param tetherIface 테더 IF(검증됨).
+     */
+    fun routeGetFrom(pcIp: String, tetherIface: String, target: String = "8.8.8.8"): String {
+        val ip = Guard.requireIpv4(pcIp)
+        val t = Guard.requireIface(tetherIface)
+        Guard.requireIpv4(target)
+        return "ip route get $target from $ip iif $t"
+    }
+
+    /** 테더 IF 의 이웃(PC) 조회 — VERIFY(b)용 PC IP 취득(§7.4-5b, best-effort). `ip neigh show dev <t>`. */
+    fun neighShow(tetherIface: String): String {
+        val t = Guard.requireIface(tetherIface)
+        return "ip neigh show dev $t"
+    }
 
     // ────────────────────────── 바이너리 점검·탐색 (§7.7·F11) ──────────────────────────
 

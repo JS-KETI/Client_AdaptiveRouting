@@ -29,8 +29,10 @@ import dev.jsketi.adaptiverouting.data.probe.PathProber
 import dev.jsketi.adaptiverouting.data.root.BinaryCheck
 import dev.jsketi.adaptiverouting.data.root.LinkInfo
 import dev.jsketi.adaptiverouting.data.root.RootRouteSwitcher
+import dev.jsketi.adaptiverouting.data.root.RouteCommands
 import dev.jsketi.adaptiverouting.data.root.SuRootShell
 import dev.jsketi.adaptiverouting.data.root.SwitchEvent
+import dev.jsketi.adaptiverouting.data.tether.TetherController
 import dev.jsketi.adaptiverouting.domain.model.NetworkPath
 import dev.jsketi.adaptiverouting.domain.model.PathQuality
 import dev.jsketi.adaptiverouting.domain.model.SignalKind
@@ -78,6 +80,8 @@ class RoutingForegroundService : Service() {
     // Phase 3: root 전환 컴포넌트.
     private var rootShell: SuRootShell? = null
     private var switcher: RootRouteSwitcher? = null
+    // Phase 4: 테더(PC) 감시. reconcile 이 tetherIface 를 받아 NAT 스캐폴드를 설치/제거(§7.3·§8).
+    private var tetherController: TetherController? = null
     // 바이너리 점검 결과 홀더(§7.7·F11). 비동기 점검 완료 전까지 보수적 기본값(전부 존재)을 쓴다.
     // @Volatile: IO 코루틴이 쓰고 switcher(IO)가 읽는다 — 단일 참조 교체라 volatile 로 충분.
     // 비동기 점검 완료 전 보수적 기본값(전부 존재 가정 — 확장 탐색이 늦게 끝나도 전환이 정리 단계를 건너뛰지 않게).
@@ -229,7 +233,20 @@ class RoutingForegroundService : Service() {
         val prb = PathProber(warm.wifiNetwork, warm.cellularNetwork).also { it.start() }
         val adp = QualityEstimatorAdapter(coll.samples, prb.results).also { it.start() }
 
-        // ── 2) Switcher(root, §7) ── LinkProperties→LinkInfo·핸들·probeOnce·바이너리 주입. 이벤트는 DetectionState 로.
+        // ── 1.5) TetherController(§8, Phase 4) ── 테더(PC) iface 감시. PC IP 는 root 셸 `ip neigh` 로 best-effort.
+        val tc = TetherController(
+            pcIpResolver = { t ->
+                if (!shell.available.value) null
+                else runCatching {
+                    dev.jsketi.adaptiverouting.data.tether.TetherDetect.parseNeighIpv4(
+                        shell.exec(RouteCommands.neighShow(t)).stdout,
+                    )
+                }.getOrNull()
+            },
+        ).also { it.start() }
+        tetherController = tc
+
+        // ── 2) Switcher(root, §7) ── LinkProperties→LinkInfo·핸들·probeOnce·바이너리·테더 주입. 이벤트는 DetectionState 로.
         val sw = RootRouteSwitcher(
             shell = shell,
             linkInfoFor = { path -> LinkInfo.from(warm.linkPropsFor(path)) },
@@ -237,6 +254,8 @@ class RoutingForegroundService : Service() {
             probeOnce = { path -> prb.probeOnce(path) },
             probeUnbound = { path -> prb.probeUnbound(path) },   // §7.4-5c VERIFY(c) 비바인딩.
             binaries = { binaryHolder },                         // 비동기 점검 완료 시점의 최신값을 읽음.
+            tetherIfaceFor = { tc.tetherIface.value },           // §7.3·§8 Phase 4 — NAT 스캐폴드 대상.
+            pcIpFor = { tc.pcIp.value },                         // §7.4-5b VERIFY(b) best-effort.
             onEvent = { ev -> onSwitchEvent(ev) },
         )
         switcher = sw
@@ -408,6 +427,7 @@ class RoutingForegroundService : Service() {
                 .onFailure { Log.w(TAG, "teardown 실패(무시): ${it.message}") }
         }
         switcher = null
+        tetherController?.stop(); tetherController = null   // Phase 4 테더 감시 정지(teardown 이 스캐폴드는 이미 원복)
         serviceScope?.cancel()
         serviceScope = null
         // 역순: Adapter → Prober → Collector → WarmKeeper → RootShell

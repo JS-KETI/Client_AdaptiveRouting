@@ -32,8 +32,13 @@ import kotlinx.coroutines.sync.withLock
  * @param binaries     시작 바이너리 점검·탐색 결과 공급(§7.7·F11). CONNTRACK 단계는 conntrack -F > ss -K >
  *                     생략 순으로 자동 선택(BinaryCheck.sessionFlushCommand). 공급자로 받아 점검이 비동기로
  *                     늦게 끝나도(메인스레드 ANR 회피) 실행 시점에 최신값을 읽는다.
+ * @param tetherIfaceFor 현재 테더(PC) 인터페이스명 공급(§8 — eth0/usb0/rndis0). null=PC 미연결.
+ *                     Phase 4: 값이 있으면 reconcile 이 NAT/pref1000/DNAT/MSS/v6 스캐폴딩을 멱등 설치,
+ *                     사라지면 제거한다. 기본 {null} → Phase 3 동작(테더 없음)과 동일(기존 테스트 무손상).
+ * @param pcIpFor      VERIFY(b)용 PC 테더 IP 공급(best-effort, §7.4-5b). null 이면 (b) 검증 생략.
+ * @param dnsResolver  테더 발 DNS DNAT 목적지(§7.3, 설정 가능). 기본 8.8.8.8.
  * @param nowMs        벽시계(테스트 주입).
- * @param onEvent      전환·재적용·가드·storm 이벤트 방출(§10).
+ * @param onEvent      전환·재적용·가드·storm·테더 이벤트 방출(§10).
  */
 class RootRouteSwitcher(
     private val shell: RootShell,
@@ -42,9 +47,15 @@ class RootRouteSwitcher(
     private val probeOnce: suspend (NetworkPath) -> ProbeResult,
     private val probeUnbound: suspend (NetworkPath) -> ProbeResult = probeOnce,
     private val binaries: () -> BinaryCheck,
+    private val tetherIfaceFor: () -> String? = { null },
+    private val pcIpFor: () -> String? = { null },
+    private val dnsResolver: String = RouteCommands.DEFAULT_DNS_RESOLVER,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val onEvent: (SwitchEvent) -> Unit = {},
 ) : RouteSwitcher {
+
+    // Phase 4 테더 스캐폴드가 설치된 iface(null=미설치). reconcile 이 tetherIfaceFor()와 비교해 설치/제거.
+    private var scaffoldIface: String? = null
 
     private val mutex = Mutex()   // §7.4 전환 시퀀스 재진입 금지(내부 mutex). reconcile 과도 상호배제.
 
@@ -81,16 +92,21 @@ class RootRouteSwitcher(
 
     // ────────────────────────── teardown (§7.2 원복) ──────────────────────────
 
-    /** 원복(§7.2 teardown): pref 1010 규칙 삭제 + table 900 flush → 폴스루 stock 복귀(fail-open). */
+    /**
+     * 원복(§7.2 teardown): pref 1010 규칙 삭제 + table 900 flush + (Phase 4) 테더 스캐폴드 제거
+     * → 폴스루 stock 복귀(fail-open).
+     */
     override suspend fun teardown(): Unit = mutex.withLock {
         if (shell.available.value) {
+            scaffoldIface?.let { removeTetherScaffold(it) }   // Phase 4 NAT/pref1000/DNAT/MSS/v6 원복
             shell.exec(RouteCommands.routeFlushTable())
             shell.exec(RouteCommands.ruleDelFromAll())
         }
+        scaffoldIface = null
         desired = DesiredState.EMPTY
         _applied.value = null
         onEvent(SwitchEvent.Teardown)
-        Log.i(TAG, "teardown — 규칙 삭제·table900 flush (fail-open 복귀)")
+        Log.i(TAG, "teardown — 규칙 삭제·table900 flush·테더 스캐폴드 제거 (fail-open 복귀)")
     }
 
     // ────────────────────────── apply (§7.4 시퀀스) ──────────────────────────
@@ -181,13 +197,29 @@ class RootRouteSwitcher(
         return SwitchResult.VERIFY_FAIL
     }
 
-    /** §7.4-5 VERIFY: (a) ip route get 8.8.8.8 의 dev==target iface, (c) 비바인딩 프로브 응답 OK. */
+    /**
+     * §7.4-5 VERIFY: (a) ip route get 8.8.8.8 의 dev==target iface, (c) 비바인딩 프로브 응답 OK,
+     * (b) [Phase 4] PC(테더) forward 경로도 대상 iface 로 나가는지(테더+PC IP 알 때만, best-effort).
+     */
     private suspend fun verify(target: NetworkPath, iface: String): Boolean {
+        // (a) 폰 자체 경로 — 커널 라우팅 직접 확인.
         val routeGet = shell.exec(RouteCommands.routeGet())
         val dev = RouteParsers.parseRouteGetDev(routeGet.stdout)
         if (!routeGet.ok || dev != iface) {
             Log.w(TAG, "VERIFY(a) 실패 — route get dev=$dev != $iface")
             return false
+        }
+        // (b) PC forward 경로(§7.4-5b, Phase 4) — 테더 스캐폴드 활성 + PC IP 알 때만. 커널 시뮬레이션이라
+        //     실제 PC 없이도 검증되며, 불일치면 PC 트래픽이 안 따라가는 것이므로 실패로 본다.
+        val tether = scaffoldIface
+        val pcIp = pcIpFor()?.takeIf { RouteCommands.Guard.isIpv4(it) }
+        if (tether != null && pcIp != null) {
+            val fwdGet = shell.exec(RouteCommands.routeGetFrom(pcIp, tether))
+            val fwdDev = RouteParsers.parseRouteGetDev(fwdGet.stdout)
+            if (!fwdGet.ok || fwdDev != iface) {
+                Log.w(TAG, "VERIFY(b) 실패 — PC forward dev=$fwdDev != $iface (pcIp=$pcIp iif=$tether)")
+                return false
+            }
         }
         // (c) 비바인딩 프로브 — 현 커널 라우팅으로 실제 왕복 도달성 실측(§7.4-5c).
         val probe = probeUnbound(target)
@@ -225,37 +257,43 @@ class RootRouteSwitcher(
      * 4) 재적용이 있으면 reapplyCount++·storm(분당>10) 판정(§7.6).
      */
     override suspend fun reconcile(): ReconcileResult = mutex.withLock {
-        val want = desired
-        if (want.targetPath == null) return ReconcileResult(0)   // 전환 전 — 폴스루 유지, 조정 없음.
         if (!shell.available.value) return ReconcileResult(0, detail = "root 없음(F6)")
 
         var reapplied = 0
         val diffs = mutableListOf<String>()
 
-        // 1) LinkProperties 변화 흡수(§7.6). 대상 경로의 현 링크가 desired 와 다르면 desired 갱신 후 재적용 유도.
-        val curLink = linkInfoFor(want.targetPath)
-        if (curLink != null && RouteCommands.Guard.isIface(curLink.iface) &&
-            (curLink.gateway == null || RouteCommands.Guard.isIpv4(curLink.gateway)) &&
-            (curLink.iface != want.iface || curLink.gateway != want.gateway)
-        ) {
-            desired = want.copy(iface = curLink.iface, gateway = curLink.gateway)
-            diffs += "link변화 ${want.iface}/${want.gateway}→${curLink.iface}/${curLink.gateway}"
-        }
-        val effective = desired
+        // A) 테더(PC) 스캐폴드 관리(§7.3·§8 — Phase 4). 전환 여부와 무관하게 PC 경로를 준비/원복한다.
+        //    (전환 전엔 table 900 이 비어 pref 1000 도 폴스루 → PC 는 stock 테더링. 스캐폴드는 선설치라 무해.)
+        reconcileTetherScaffold()?.let { reapplied++; diffs += it }
 
-        // 2) 규칙 소실 검사(§7.6).
-        val rules = RouteParsers.parseRules(shell.exec(RouteCommands.ruleShow()).stdout)
-        if (!RouteParsers.hasFromAllRule(rules)) {
-            shell.exec(RouteCommands.ruleAddFromAll())
-            reapplied++; diffs += "pref${RouteCommands.PREF_FROM_ALL} 규칙 재추가"
-        }
+        // B) 전환 후 라우팅 reconcile(전환 전이면 route/pref1010 조정은 불필요 — 폴스루 유지).
+        val want = desired
+        if (want.targetPath != null) {
+            // 1) LinkProperties 변화 흡수(§7.6). 대상 경로의 현 링크가 desired 와 다르면 desired 갱신 후 재적용 유도.
+            val curLink = linkInfoFor(want.targetPath)
+            if (curLink != null && RouteCommands.Guard.isIface(curLink.iface) &&
+                (curLink.gateway == null || RouteCommands.Guard.isIpv4(curLink.gateway)) &&
+                (curLink.iface != want.iface || curLink.gateway != want.gateway)
+            ) {
+                desired = desired.copy(iface = curLink.iface, gateway = curLink.gateway)
+                diffs += "link변화 ${want.iface}/${want.gateway}→${curLink.iface}/${curLink.gateway}"
+            }
+            val effective = desired
 
-        // 3) table 900 default 경로 검사(§7.6).
-        val actual = RouteParsers.parseDefaultRoute(shell.exec(RouteCommands.routeShowTable()).stdout)
-        val ifaceOk = effective.iface != null && RouteCommands.Guard.isIface(effective.iface)
-        if (ifaceOk && (actual == null || actual.iface != effective.iface || actual.gateway != effective.gateway)) {
-            shell.exec(RouteCommands.routeReplaceDefault(effective.iface!!, effective.gateway))
-            reapplied++; diffs += "table900 default 재적용→${effective.iface}"
+            // 2) pref 1010 규칙 소실 검사(§7.6).
+            val rules = RouteParsers.parseRules(shell.exec(RouteCommands.ruleShow()).stdout)
+            if (!RouteParsers.hasFromAllRule(rules)) {
+                shell.exec(RouteCommands.ruleAddFromAll())
+                reapplied++; diffs += "pref${RouteCommands.PREF_FROM_ALL} 규칙 재추가"
+            }
+
+            // 3) table 900 default 경로 검사(§7.6).
+            val actual = RouteParsers.parseDefaultRoute(shell.exec(RouteCommands.routeShowTable()).stdout)
+            val ifaceOk = effective.iface != null && RouteCommands.Guard.isIface(effective.iface)
+            if (ifaceOk && (actual == null || actual.iface != effective.iface || actual.gateway != effective.gateway)) {
+                shell.exec(RouteCommands.routeReplaceDefault(effective.iface!!, effective.gateway))
+                reapplied++; diffs += "table900 default 재적용→${effective.iface}"
+            }
         }
 
         if (reapplied > 0) {
@@ -270,6 +308,116 @@ class RootRouteSwitcher(
             return ReconcileResult(reapplied, storm, detail)
         }
         return ReconcileResult(0)
+    }
+
+    // ────────────────────────── Phase 4 — 테더 스캐폴드 (§7.3·§8) ──────────────────────────
+
+    /**
+     * 테더(PC) 인터페이스가 붙으면 NAT/pref1000/DNAT/MSS/v6 스캐폴딩을 멱등 설치, 사라지면 제거한다.
+     * reconcile 이 매 tick 호출한다. 실제 설치/제거는 tether 가 등장/변경/소실될 때만(매 tick 아님).
+     * 유지 중일 때는 핵심 규칙(pref 1000·ADAPT_NAT 링크) 소실만 검사해 재적용한다.
+     *
+     * @return 재적용/설치/제거가 일어났으면 diff 문자열, 없으면 null.
+     */
+    private suspend fun reconcileTetherScaffold(): String? {
+        val tether = tetherIfaceFor()?.takeIf { RouteCommands.Guard.isIface(it) }
+        val installed = scaffoldIface
+        return when {
+            // 등장 또는 변경: 기존 있으면 제거 후 새로 설치.
+            tether != null && installed != tether -> {
+                if (installed != null) removeTetherScaffold(installed)
+                installTetherScaffold(tether)
+                scaffoldIface = tether
+                desired = desired.copy(natInstall = true, tetherIface = tether)
+                onEvent(SwitchEvent.TetherScaffold(installed = true, iface = tether))
+                Log.i(TAG, "테더 스캐폴드 설치 iface=$tether")
+                "테더 스캐폴드 설치 iface=$tether"
+            }
+            // 소실: PC 분리 → 스캐폴드 제거(fail-open — 없어도 무해하나 깔끔히 원복).
+            tether == null && installed != null -> {
+                removeTetherScaffold(installed)
+                scaffoldIface = null
+                desired = desired.copy(natInstall = false, tetherIface = null)
+                onEvent(SwitchEvent.TetherScaffold(installed = false, iface = installed))
+                Log.i(TAG, "테더 해제 → 스캐폴드 제거 iface=$installed")
+                "테더 스캐폴드 제거 iface=$installed"
+            }
+            // 유지 중: 핵심 규칙 소실 검사(§7.6 netd/외부 간섭 대비).
+            tether != null && installed == tether -> {
+                val rules = RouteParsers.parseRules(shell.exec(RouteCommands.ruleShow()).stdout)
+                val natS = shell.exec(RouteCommands.natRulesShow()).stdout
+                val missing = !RouteParsers.hasIifTetherRule(rules) ||
+                    !RouteParsers.hasNatChainLinked(natS)
+                if (missing) {
+                    installTetherScaffold(tether)   // 멱등 재설치
+                    Log.w(TAG, "테더 스캐폴드 규칙 소실 → 재설치 iface=$tether")
+                    "테더 스캐폴드 재적용 iface=$tether"
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * 테더 스캐폴드 멱등 설치(§7.3): pref 1000(iif tether) + ADAPT_NAT(양 업스트림 MASQUERADE) +
+     * ADAPT_FWD + 테더 발 DNS DNAT(udp/tcp) + MSS 클램프 + IPv6 차단. 각 규칙은 del 후 add 또는
+     * flush 후 재구성으로 중복을 방지한다. 업스트림 iface(wifi/cell)는 linkInfoFor 로 동적 취득(§7.2).
+     */
+    private suspend fun installTetherScaffold(tether: String) {
+        val upstreams = listOfNotNull(
+            linkInfoFor(NetworkPath.WIFI)?.iface,
+            linkInfoFor(NetworkPath.CELLULAR)?.iface,
+        ).filter { RouteCommands.Guard.isIface(it) }.distinct()
+
+        // pref 1000: PC 발 트래픽도 table 900 (멱등: del 후 add).
+        shell.exec(RouteCommands.ruleDelIifTether())
+        shell.exec(RouteCommands.ruleAddIifTether(tether))
+        shell.exec(RouteCommands.sysctlIpForward(true))
+
+        // ADAPT_NAT: 생성 → flush(중복 방지) → 링크 재삽입 → 업스트림별 MASQUERADE.
+        shell.exec(RouteCommands.natChainNew())      // 존재 시 rc≠0 무해
+        shell.exec(RouteCommands.natChainFlush())
+        shell.exec(RouteCommands.natChainUnlink())   // 기존 링크 제거(중복 방지)
+        shell.exec(RouteCommands.natChainLink())
+        upstreams.forEach { shell.exec(RouteCommands.natMasquerade(it)) }
+
+        // ADAPT_FWD: 생성 → flush → 링크 → 테더↔업스트림 허용 + established.
+        shell.exec(RouteCommands.fwdChainNew())
+        shell.exec(RouteCommands.fwdChainFlush())
+        shell.exec(RouteCommands.fwdChainUnlink())
+        shell.exec(RouteCommands.fwdChainLink())
+        upstreams.forEach { shell.exec(RouteCommands.fwdAcceptTetherToUpstream(tether, it)) }
+        shell.exec(RouteCommands.fwdEstablished())
+
+        // 테더 발 DNS DNAT(멱등: del 후 add) — udp/tcp.
+        for (proto in listOf("udp", "tcp")) {
+            shell.exec(RouteCommands.dnsDnatDel(tether, proto, dnsResolver))
+            shell.exec(RouteCommands.dnsDnat(tether, proto, dnsResolver))
+        }
+
+        // MSS 클램프(멱등: del 후 add).
+        shell.exec(RouteCommands.mssClampDel())
+        shell.exec(RouteCommands.mssClampAdd())
+
+        // IPv6 차단(멱등: del 후 add).
+        shell.exec(RouteCommands.ip6ForwardDropDel(tether))
+        shell.exec(RouteCommands.ip6ForwardDrop(tether))
+    }
+
+    /** 테더 스캐폴드 원복(§7.3 — teardown/PC 분리). 설치의 역순, 전부 멱등(없으면 rc≠0 무해). */
+    private suspend fun removeTetherScaffold(tether: String) {
+        shell.exec(RouteCommands.ruleDelIifTether())
+        shell.exec(RouteCommands.natChainUnlink())
+        shell.exec(RouteCommands.natChainFlush())
+        shell.exec(RouteCommands.natChainDelete())
+        shell.exec(RouteCommands.fwdChainUnlink())
+        shell.exec(RouteCommands.fwdChainFlush())
+        shell.exec(RouteCommands.fwdChainDelete())
+        for (proto in listOf("udp", "tcp")) shell.exec(RouteCommands.dnsDnatDel(tether, proto, dnsResolver))
+        shell.exec(RouteCommands.mssClampDel())
+        shell.exec(RouteCommands.ip6ForwardDropDel(tether))
     }
 
     /** 재적용 시각 등록 후 최근 60s 창의 재적용 횟수가 10 초과인지 판정(§7.6 storm). */
@@ -304,4 +452,7 @@ sealed interface SwitchEvent {
     data class GuardRejected(val target: NetworkPath, val iface: String?, val gateway: String?) : SwitchEvent
     data class Reapplied(val count: Int, val storm: Boolean, val detail: String) : SwitchEvent
     data class ReapplyStorm(val detail: String) : SwitchEvent
+
+    /** Phase 4(§7.3·§8): 테더 NAT/pref1000 스캐폴드 설치(installed=true)/제거(false). */
+    data class TetherScaffold(val installed: Boolean, val iface: String) : SwitchEvent
 }

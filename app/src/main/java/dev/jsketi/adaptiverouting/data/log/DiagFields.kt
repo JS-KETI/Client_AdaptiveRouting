@@ -91,6 +91,9 @@ internal object DiagFields {
             "type" to "Reapplied", "count" to ev.count, "storm" to ev.storm, "detail" to ev.detail,
         )
         is SwitchEvent.ReapplyStorm -> listOf("type" to "ReapplyStorm", "detail" to ev.detail)
+        is SwitchEvent.TetherScaffold -> listOf(
+            "type" to "TetherScaffold", "installed" to ev.installed, "iface" to ev.iface,
+        )
     }
 
     /** SwitchEvent → 레벨(실패·storm 은 WARN). */

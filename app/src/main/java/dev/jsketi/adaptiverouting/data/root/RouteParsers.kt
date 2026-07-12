@@ -81,6 +81,26 @@ object RouteParsers {
     ): Boolean = rules.any { it.pref == pref && it.lookupTable == table.toString() }
 
     /**
+     * PC(테더) 규칙(pref 1000, lookup 900)이 존재하는지 판정(§7.6·§7.3 Phase 4).
+     * pref 1000 + lookup 900 이면 iif 여부와 무관하게 우리 규칙으로 본다(우리는 이 pref 를 하나만 설치).
+     */
+    fun hasIifTetherRule(
+        rules: List<RuleLine>,
+        pref: Int = RouteCommands.PREF_IIF_TETHER,
+        table: Int = RouteCommands.TABLE,
+    ): Boolean = rules.any { it.pref == pref && it.lookupTable == table.toString() }
+
+    /**
+     * `iptables -t nat -S` 출력에서 ADAPT_NAT 체인이 POSTROUTING 에 링크됐는지 판정(§7.6·§7.3 Phase 4).
+     * 예 링크 줄: `-A POSTROUTING -j ADAPT_NAT`. 체인만 생성(-N)되고 링크가 빠지면 PC NAT 이 무효라
+     * 링크 존재를 핵심 지표로 본다.
+     */
+    fun hasNatChainLinked(output: String, chain: String = RouteCommands.NAT_CHAIN): Boolean =
+        output.lineSequence()
+            .map { it.trim() }
+            .any { it.startsWith("-A POSTROUTING") && it.endsWith("-j $chain") }
+
+    /**
      * `ip route show table N` 에서 default 경로 1건 파싱(§7.4·§7.6). default 줄이 없으면 null(빈 테이블).
      * 여러 default 가 있으면 첫 줄만(우리는 단일 default 만 설치).
      */

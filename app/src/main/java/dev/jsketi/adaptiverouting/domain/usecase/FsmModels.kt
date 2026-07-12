@@ -158,6 +158,17 @@ data class DecisionEvent(
  * @param wifiReturnDebounceMs   복귀 디바운스(§6.4: 3s).
  * @param wifiReturnSustainMs    복귀 연속 sustain(§6.3·6.4: 7s). 1s 폴 재평가로 단발 실패 리셋(MoQ 패턴).
  * @param fleeHoldoffMs          flee 후 holdoff(§6.4: 30s).
+ *
+ * ### fast-return(WiFi 우세 복귀) — 보수 게이트 앞단 비대칭 예외 (§A6.3·산출물 B §6.4)
+ * WiFi 가 **강하고(score·detector OK)·빠르고(프로브 정상=timeoutStreak 0)·워밍업**됐을 때에 한해 30s
+ * holdoff·7s sustain 을 우회해 빠르게 복귀한다(실기기 로그: WiFi 가 -35dBm·score 90+ 로 아주 강해져도
+ * 총 ~40s 걸려 "복귀 안 됨" 체감). "강함+빠름"을 **둘 다** 요구하므로 간섭으로 이탈 후 RSSI 만 회복되고
+ * RTT/프로브가 여전히 나쁜 경우엔 timeoutStreak>0 또는 score<fastReturnScore 로 발화하지 않아 핑퐁을 막는다
+ * — 복귀 비대칭 원칙(산출물 B §6.4)과 상충하지 않는다(여전히 보수 조건, 단 "결정적으로 좋음"에 한해 빠르게).
+ * score = RSSI 0.4 + RTT 0.4 + loss 0.2(§B9.2)이므로 score 문턱 하나로 강함·빠름을 동시에 요구하는 효과.
+ * @param fastReturnScore        fast-return WiFi 절대 품질 문턱(강함+빠름 복합, §B9.2). 기본 80.
+ * @param fastReturnMargin       fast-return 최소 우위 마진 S_wifi−S_cell(WiFi 선호하되 최소 우위 요구). 기본 10.
+ * @param fastReturnSustainMs    fast-return 단발 흔들림 방지용 짧은 연속 확인. 기본 3s(보수 sustain 7s 대비 축소).
  * @param switchSuppressMs       전환 후 판정 억제창(§6.4: 3s) — onSwitched(ts) 로 Estimator 와 동기화.
  * @param hysteresisH            L2 마진 H(§B9.3·10.1: 15점). 복귀 게이트 S_wifi−S_cell≥H 에도 사용.
  * @param dwellMs                L2 dwell D(§B9.3: 5s).
@@ -173,6 +184,9 @@ data class FsmConfig(
     val wifiReturnDebounceMs: Long = 3_000L,
     val wifiReturnSustainMs: Long = 7_000L,
     val fleeHoldoffMs: Long = 30_000L,
+    val fastReturnScore: Int = 80,
+    val fastReturnMargin: Int = 10,
+    val fastReturnSustainMs: Long = 3_000L,
     val switchSuppressMs: Long = 3_000L,
     val hysteresisH: Int = 15,
     val dwellMs: Long = 5_000L,

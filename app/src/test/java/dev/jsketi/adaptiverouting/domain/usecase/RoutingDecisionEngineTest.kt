@@ -150,7 +150,8 @@ class RoutingDecisionEngineTest {
         assertEquals(FsmPhase.CELL_ACTIVE, e.state().phase)
 
         // 복귀 all-clear 조건: wifi 핸들 + wifi OK + ΔS(S_wifi-S_cell)≥H. holdoff 는 flee 없었으니 0.
-        val w = snap(DetectorLevel.OK, score = 80)   // WiFi 우위
+        // WiFi score 70 은 우위(ΔS 20≥H)지만 fastReturnScore(80) 미만 → 보수 게이트만 태운다(fast-return 회피).
+        val w = snap(DetectorLevel.OK, score = 70)   // WiFi 우위(단, 결정적 아님 → 보수 경로)
         val c = snap(DetectorLevel.OK, score = 50)
         var t = 1000L
         // 3s 디바운스 + 7s sustain = 총 10s 연속 필요. 중간에 단발 실패를 넣어 리셋을 유발.
@@ -185,8 +186,10 @@ class RoutingDecisionEngineTest {
         assertEquals(FsmPhase.CELL_ACTIVE, e.state().phase)
         val fleeAt = 1300L
 
-        // 전환 직후 억제창(3s) + holdoff(30s). WiFi 가 즉시 회복(강신호)해도 holdoff 내에는 복귀 금지.
-        val w = snap(DetectorLevel.OK, score = 85)
+        // 전환 직후 억제창(3s) + holdoff(30s). WiFi 가 회복해도 holdoff 내에는 복귀 금지.
+        // score 70 은 fastReturnScore(80) 미만이라 fast-return 비대상 → 보수 게이트가 holdoff 로 차단하는지 검증.
+        // (decisive WiFi 의 holdoff 우회는 별도 fast-return 테스트에서 확인.)
+        val w = snap(DetectorLevel.OK, score = 70)
         val c = snap(DetectorLevel.OK, score = 40)
         var t = fleeAt + 3500L   // 억제창 지난 뒤부터
         var returned: SwitchDecision? = null
@@ -438,7 +441,8 @@ class RoutingDecisionEngineTest {
         assertEquals(FsmPhase.CELL_ACTIVE, e.state().phase)
 
         // 복귀 all-clear: wifi 핸들 + wifi OK + ΔS(S_wifi−S_cell)≥H. 3s 디바운스 + 7s sustain 연속 충족.
-        val w = snap(DetectorLevel.OK, score = 80)
+        // score 70(<fastReturnScore 80) → 보수 경로로만 복귀(이 헬퍼는 억제창 진입 상태 구성이 목적이므로 보수 경로 유지).
+        val w = snap(DetectorLevel.OK, score = 70)
         val c = snap(DetectorLevel.OK, score = 50)
         var t = 1000L
         var switched: SwitchDecision? = null
@@ -559,5 +563,173 @@ class RoutingDecisionEngineTest {
         val log = e.eventLog()
         assertTrue("전환 결정 이벤트 기록됨", log.any { it.reason.startsWith("SWITCH_DECIDED") && it.dryRun })
         assertTrue("가상 성공 이벤트 기록됨", log.any { it.reason.startsWith("SWITCH_VERIFIED") })
+    }
+
+    // ────────────────────────── fast-return: WiFi 우세 복귀 (§A6.3·산출물 B §6.4) ──────────────────────────
+
+    /**
+     * WIFI_ACTIVE 에서 DEGRADED flee 로 CELL_ACTIVE 로 이탈시킨다(§6.2 DEGRADED 200ms).
+     * 전환 성공으로 억제창(switchSuppressMs=3s)·flee holdoff(fleeHoldoffMs=30s)가 걸린 상태가 된다.
+     * @return (엔진, flee 성공 시각=1300). 이후 fast-return/보수 복귀 타이밍의 기준점.
+     */
+    private fun engineFleedToCell(): Pair<RoutingDecisionEngine, Long> {
+        val e = engineOnWifi()
+        e.onTick(input(1000L, wifi = snap(DetectorLevel.DEGRADED, score = 20), cell = snap(score = 70)))
+        val flee = e.onTick(input(1300L, wifi = snap(DetectorLevel.DEGRADED, score = 20), cell = snap(score = 70)))
+        assertNotNull("flee 전환 발생", flee)
+        assertEquals(FsmPhase.CELL_ACTIVE, e.state().phase)
+        return e to 1300L
+    }
+
+    @Test
+    fun `fast-return 1 - flee 직후 decisive WiFi 는 30s holdoff 우회하고 빠르게 복귀`() {
+        val (e, fleeAt) = engineFleedToCell()
+        val suppressEnd = fleeAt + cfg.switchSuppressMs        // 4300 — 억제창 종료
+        val holdoffEnd = fleeAt + cfg.fleeHoldoffMs            // 31300 — 보수 holdoff 종료
+
+        // decisive WiFi: 강함(score 88·OK)·빠름(streak 0)·워밍업, 셀 60 대비 ΔS +28(≥fastReturnMargin 10).
+        val w = snap(DetectorLevel.OK, score = 88, warmedUp = true, streak = 0)
+        val c = snap(DetectorLevel.OK, score = 60)
+
+        var fireAt = -1L
+        var d: SwitchDecision? = null
+        var t = suppressEnd     // 억제창 지난 직후부터 decisive 연속 주입
+        while (t <= holdoffEnd) {
+            val r = e.onTick(input(t, w, c))
+            if (r != null) { d = r; fireAt = t; break }
+            t += 500
+        }
+        assertNotNull("decisive WiFi 는 holdoff 전에 fast-return 복귀해야 함", d)
+        assertEquals(SwitchTrigger.WIFI_RETURN, d!!.trigger)
+        assertEquals(NetworkPath.WIFI, d.target)
+        assertEquals(FsmPhase.WIFI_ACTIVE, e.state().phase)
+        assertTrue("사유에 holdoff 우회 표기", d.reason.contains("holdoff 우회"))
+        // 발화 시각이 flee+30s(holdoff 종료)보다 훨씬 이른가 — 억제창 종료 + fastReturnSustain 수준.
+        assertTrue("holdoff(=$holdoffEnd) 우회: 실제 발화 $fireAt", fireAt < holdoffEnd)
+        assertTrue(
+            "발화는 억제창 종료+fastReturnSustain 근방이어야(실제 $fireAt)",
+            fireAt <= suppressEnd + cfg.fastReturnSustainMs + 500L,
+        )
+    }
+
+    @Test
+    fun `fast-return 2 - 전환 직후 억제창 안에서는 decisive 여도 미발화`() {
+        val (e, fleeAt) = engineFleedToCell()
+        // 명백히 decisive 한 WiFi 라도 전환 직후 억제창(fleeAt..fleeAt+3s) 안에서는 발화 금지(최소 anti-flap).
+        val w = snap(DetectorLevel.OK, score = 90, warmedUp = true, streak = 0)
+        val c = snap(DetectorLevel.OK, score = 40)
+
+        var t = fleeAt + 500L
+        while (t < fleeAt + cfg.switchSuppressMs) {
+            assertNull("억제창 내 fast-return 억제(t=$t)", e.onTick(input(t, w, c)))
+            t += 500
+        }
+        assertEquals(FsmPhase.CELL_ACTIVE, e.state().phase)
+    }
+
+    @Test
+    fun `fast-return 3 - decisive 중 DEGRADED 로 떨어지면 fastReturnSince 리셋(핑퐁 방지)`() {
+        val (e, fleeAt) = engineFleedToCell()
+        val suppressEnd = fleeAt + cfg.switchSuppressMs    // 4300
+        val w = snap(DetectorLevel.OK, score = 88, warmedUp = true, streak = 0)
+        val c = snap(DetectorLevel.OK, score = 55)
+
+        // 억제창 직후부터 decisive 를 fastReturnSustain 미만(약 2s)만 유지 — 아직 미발화.
+        var t = suppressEnd
+        val firstDecisiveStart = t
+        while (t < firstDecisiveStart + 2_000L) {
+            assertNull("fastReturnSustain 미충족(t=$t)", e.onTick(input(t, w, c)))
+            t += 500
+        }
+        // WiFi 순간 DEGRADED(간섭 재유입) → wifiDecisive 거짓 → fastReturnSince 리셋.
+        assertNull(e.onTick(input(t, wifi = snap(DetectorLevel.DEGRADED, score = 88), cell = c))); t += 500
+
+        // 다시 decisive — 리셋됐으므로 이 시점부터 fastReturnSustain 을 새로 채워야 발화.
+        val reStart = t
+        var fired: SwitchDecision? = null
+        var fireAt = -1L
+        while (t <= reStart + cfg.fastReturnSustainMs + 1_000L) {
+            val r = e.onTick(input(t, w, c))
+            if (r != null) { fired = r; fireAt = t; break }
+            t += 500
+        }
+        assertNotNull("리셋 후 재축적으로 결국 발화", fired)
+        assertEquals(SwitchTrigger.WIFI_RETURN, fired!!.trigger)
+        // 리셋 증명: 리셋이 없었다면 firstDecisiveStart 기준으로 이미 발화했을 것. 재decisive 시작 후
+        // fastReturnSustain 이상 지나서야 발화 → fastReturnSince 가 DEGRADED tick 에서 초기화됐음을 뜻한다.
+        assertTrue(
+            "리셋 증명: 재decisive+fastReturnSustain 이후 발화(실제 fireAt=$fireAt, reStart=$reStart)",
+            fireAt >= reStart + cfg.fastReturnSustainMs,
+        )
+    }
+
+    @Test
+    fun `fast-return 4a - WiFi score 문턱 미만이면 fast 미발화 보수 holdoff 가 지배`() {
+        val (e, fleeAt) = engineFleedToCell()
+        val suppressEnd = fleeAt + cfg.switchSuppressMs      // 4300
+        val holdoffEnd = fleeAt + cfg.fleeHoldoffMs          // 31300
+
+        // WiFi 우위지만 score 70(<fastReturnScore 80): fast 미발화. 보수 게이트는 holdoff 로 차단.
+        val w = snap(DetectorLevel.OK, score = 70, warmedUp = true, streak = 0)
+        val c = snap(DetectorLevel.OK, score = 40)   // ΔS +30 ≥ H(15) → 보수 all-clear 조건 자체는 충족
+
+        var t = suppressEnd
+        var returnedInHoldoff: SwitchDecision? = null
+        while (t < holdoffEnd) {
+            val r = e.onTick(input(t, w, c))
+            if (r != null) { returnedInHoldoff = r; break }
+            t += 500
+        }
+        assertNull("score<문턱 → fast 미발화, holdoff 내 보수 복귀도 차단", returnedInHoldoff)
+        assertEquals(FsmPhase.CELL_ACTIVE, e.state().phase)
+
+        // holdoff 종료 후에는 보수 게이트(3s+7s)가 정상 지배해 복귀 — 보수 경로 무손상 확인.
+        var switched: SwitchDecision? = null
+        t = holdoffEnd
+        while (t <= holdoffEnd + 11_000L) {
+            val r = e.onTick(input(t, w, c))
+            if (r != null) { switched = r; break }
+            t += 500
+        }
+        assertNotNull("holdoff 종료 후 보수 복귀", switched)
+        assertEquals(SwitchTrigger.WIFI_RETURN, switched!!.trigger)
+        assertTrue("보수 경로 사유(3s+7s)", switched.reason.contains("3s+7s"))
+    }
+
+    @Test
+    fun `fast-return 4b - timeoutStreak 이면 fast 미발화, streak 0 되면 holdoff 우회 발화`() {
+        val (e, fleeAt) = engineFleedToCell()
+        val suppressEnd = fleeAt + cfg.switchSuppressMs      // 4300
+        val holdoffEnd = fleeAt + cfg.fleeHoldoffMs          // 31300
+
+        // 강한 WiFi(score 88·OK)지만 timeoutStreak=1(프로브 아직 불안정 = "느림"): fast 미발화.
+        // RSSI 만 회복되고 RTT/프로브는 나쁜 간섭-이탈 케이스 → 보수 holdoff 유지(핑퐁 방지).
+        val wFlaky = snap(DetectorLevel.OK, score = 88, warmedUp = true, streak = 1)
+        val c = snap(DetectorLevel.OK, score = 50)
+
+        var t = suppressEnd
+        var returnedFlaky: SwitchDecision? = null
+        while (t < 15_000L) {   // holdoff(31300) 한참 이전까지 관찰
+            val r = e.onTick(input(t, wFlaky, c))
+            if (r != null) { returnedFlaky = r; break }
+            t += 500
+        }
+        assertNull("streak>0 면 fast 미발화(holdoff 이전 복귀 없음)", returnedFlaky)
+        assertEquals(FsmPhase.CELL_ACTIVE, e.state().phase)
+
+        // 프로브 정상화(streak 0) → 이제 decisive → fastReturnSustain 후 holdoff 우회 복귀.
+        val wGood = snap(DetectorLevel.OK, score = 88, warmedUp = true, streak = 0)
+        val reStart = t
+        var switched: SwitchDecision? = null
+        var fireAt = -1L
+        while (t <= reStart + cfg.fastReturnSustainMs + 1_000L) {
+            val r = e.onTick(input(t, wGood, c))
+            if (r != null) { switched = r; fireAt = t; break }
+            t += 500
+        }
+        assertNotNull("streak 0 회복 후 fast-return 발화", switched)
+        assertEquals(SwitchTrigger.WIFI_RETURN, switched!!.trigger)
+        assertTrue("holdoff(=$holdoffEnd) 우회: 실제 발화 $fireAt", fireAt < holdoffEnd)
+        assertTrue("사유에 holdoff 우회 표기", switched.reason.contains("holdoff 우회"))
     }
 }

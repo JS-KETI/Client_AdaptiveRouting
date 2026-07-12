@@ -27,6 +27,11 @@ import dev.jsketi.adaptiverouting.domain.model.NetworkPath
  * wifi 핸들 ∧ wifi detector OK(백스톱 히스테리시스 USABLE 등가) ∧ 3s 디바운스 + 7s 연속 sustain
  * (1s 폴 재평가 — 단발 실패로 sustain 리셋하되 계속 감시, 영구 고착 금지) + flee 후 30s holdoff ∧ S_wifi − S_cell ≥ H.
  *
+ * ### fast-return (WiFi 우세 복귀, §A6.3·산출물 B §6.4 비대칭)
+ * 위 보수 게이트 **앞단**에, WiFi 가 강함(score≥fastReturnScore·detector OK)·빠름(timeoutStreak 0)·워밍업이면
+ * 30s holdoff·7s sustain 을 우회하고 fastReturnSustainMs(기본 3s)만에 복귀하는 예외 경로. 강함+빠름을 둘 다
+ * 요구해 RSSI 만 회복된 간섭 이탈은 배제(핑퐁 방지). 전환 직후 억제창(3s)은 이 경로에도 동일 적용.
+ *
  * ## F7 (§A12)
  * 두 경로가 동시에 연속 타임아웃(각 streak≥3) → RTT·PREEMPTIVE 트리거 동결(라디오 백스톱만 유효) + 로깅.
  * 해제: 한쪽이라도 프로브 성공(streak<3).
@@ -57,6 +62,7 @@ class RoutingDecisionEngine(
     private var l2Since = -1L
     private var wifiReturnDebounceSince = -1L   // 3s 디바운스 후보 시작
     private var wifiReturnSustainSince = -1L    // 7s 연속 sustain 시작(폴 재평가로 단발 실패 시 -1 리셋)
+    private var fastReturnSince = -1L           // WiFi 우세 복귀(fast-return) 후보 시작(-1=미시작). holdoff·7s sustain 우회 경로.
 
     // 억제창·holdoff·lockout·backoff 타이머
     private var suppressUntilMs = 0L            // 전환 후 3s 판정 억제창(§6.4)
@@ -336,14 +342,26 @@ class RoutingDecisionEngine(
     // ────────────────────────────── CELL_ACTIVE → WIFI (복귀) ──────────────────────────────
 
     /**
-     * CELL_ACTIVE 트리거 평가(§6.3 복귀 게이트, 예측 미사용).
+     * CELL_ACTIVE 트리거 평가(§6.3 복귀 게이트, 예측 미사용). **두 경로가 공존**한다.
      *
+     * ### 1) fast-return — WiFi 우세 복귀(신규, §A6.3·산출물 B §6.4 비대칭)
+     * 보수 게이트 **앞단**에서, WiFi 가 **강하고(score≥fastReturnScore·detector OK)·빠르고(timeoutStreak==0 =
+     * 프로브 정상)·워밍업**됐으면 30s holdoff 와 7s sustain 을 **우회**하고 fastReturnSustainMs(기본 3s)만에
+     * 복귀한다. 실기기 로그에서 WiFi 가 아주 강해져도(-35dBm·score 90+) 총 ~40s(30s holdoff + 3s debounce +
+     * 7s sustain) 걸려 "복귀가 안 된다"고 체감된 문제를 해소한다.
+     *
+     * 설계 의도(핑퐁 방지): "강함"과 "빠름"을 **둘 다** 요구하므로, 간섭으로 떠났다가 RSSI 만 회복되고
+     * RTT/프로브는 여전히 나쁜 경우엔 timeoutStreak>0 또는 score<fastReturnScore 로 fast-return 이 걸리지 않고
+     * 기존 30s holdoff 보수 게이트가 유지된다. WiFi 가 진짜로 강하고 빠를 때만 holdoff 를 우회하므로 복귀
+     * 비대칭 원칙(산출물 B §6.4)과 상충하지 않는다 — 여전히 보수적 조건, 다만 "결정적으로 좋음"에 한해 빠르게.
+     * 전환 직후 억제창(suppressUntilMs, 3s)은 fast-return 에도 동일 적용해 최소 anti-flap 을 유지한다.
+     *
+     * ### 2) 보수 게이트(기존 로직 — 변경 없음)
      * 복귀 AND 조건: wifi 핸들 ∧ wifi detector OK ∧ 3s 디바운스 + 7s 연속 sustain(1s 폴 재평가) +
-     * flee 후 30s holdoff ∧ S_wifi − S_cell ≥ H.
-     *
-     * sustain 은 MoQ 폴 루프 의미론(단발 실패로 sustain 리셋하되 계속 재평가 — 영구 고착 금지)을
-     * "since 시각" 방식으로 구현한다: all-clear 가 처음 참이면 wifiReturnSustainSince 를 찍고, 이후 tick 에서
-     * 여전히 참이면 유지, 한 tick 이라도 거짓이면 -1 로 리셋(다음 all-clear 에서 재시작). 7s 연속 충족 시 전환.
+     * flee 후 30s holdoff ∧ S_wifi − S_cell ≥ H. sustain 은 MoQ 폴 루프 의미론(단발 실패로 sustain 리셋하되
+     * 계속 재평가 — 영구 고착 금지)을 "since 시각" 방식으로 구현한다: all-clear 가 처음 참이면
+     * wifiReturnSustainSince 를 찍고, 이후 tick 에서 여전히 참이면 유지, 한 tick 이라도 거짓이면 -1 로 리셋
+     * (다음 all-clear 에서 재시작). 7s 연속 충족 시 전환.
      *
      * 셀도 열화하면 반대 방향(cell→wifi 이지만 wifi 우위)이 아니라 위 게이트로만 판단한다 —
      * 셀 열화 자체는 복귀가 아니라 "갈 곳" 점수 우위(S_wifi−S_cell≥H)로 자연 반영된다.
@@ -353,8 +371,36 @@ class RoutingDecisionEngine(
         val wifi = input.wifi
         val cell = input.cell
 
+        // 전환 직후 3s 억제창(§6.4)은 fast-return·보수 경로 모두에 선적용 — 전환 직후 3초 내 재발화 금지(최소 anti-flap).
         if (now < suppressUntilMs) { resetReturnTimers(); return null }
 
+        // ── (1) fast-return: WiFi 우세 복귀 — 강함+빠름+워밍업 결정적일 때만 holdoff·7s sustain 우회(§B6.4 상충 없음) ──
+        val wifiDecisive =
+            wifi.handlePresent &&
+                wifi.warmedUp &&                                 // 전 채널 워밍업 완료(§B3.3)
+                wifi.detector == DetectorLevel.OK &&             // 강함: 백스톱 히스테리시스 USABLE 등가
+                wifi.timeoutStreak == 0 &&                       // 빠름: 프로브 정상(간섭 잔존 배제 → 핑퐁 방지)
+                wifi.score >= config.fastReturnScore &&          // 강함+빠름 복합 절대 문턱(§B9.2)
+                (wifi.score - cell.score) >= config.fastReturnMargin  // WiFi 최소 우위
+
+        if (wifiDecisive) {
+            // 단발 흔들림 방지용 짧은 연속 확인(fastReturnSustainMs). 30s holdoff·3s debounce·7s sustain 은 우회.
+            if (fastReturnSince < 0L) fastReturnSince = now
+            if (now - fastReturnSince >= config.fastReturnSustainMs) {
+                return decideAndSwitch(
+                    input, target = NetworkPath.WIFI, trigger = SwitchTrigger.WIFI_RETURN,
+                    level = DetectorLevel.OK,
+                    reason = "WiFi 우세 복귀 (decisive: score ${wifi.score}≥${config.fastReturnScore}, " +
+                        "ΔS +${wifi.score - cell.score}, holdoff 우회)",
+                    tau = null,
+                )
+            }
+            return null   // sustain 미충족 — 계속 누적(보수 타이머는 건드리지 않음).
+        }
+        // 결정적이지 않음 → fast-return 후보 리셋 후 아래 보수 게이트로 진행(fall through).
+        fastReturnSince = -1L
+
+        // ── (2) 보수 복귀 게이트(기존 로직 — 변경 없음) ──
         // all-clear "지금" 판정(§6.3 AND, 예측 미사용). holdoff·debounce·sustain 은 시간 조건이라 별도.
         val allClearNow =
             wifi.handlePresent &&
@@ -534,7 +580,7 @@ class RoutingDecisionEngine(
     }
 
     private fun resetReturnTimers() {
-        wifiReturnDebounceSince = -1L; wifiReturnSustainSince = -1L
+        wifiReturnDebounceSince = -1L; wifiReturnSustainSince = -1L; fastReturnSince = -1L
     }
 
     private fun transitionTo(newPhase: FsmPhase, newActive: NetworkPath?, now: Long, reason: String, input: FsmInput) {

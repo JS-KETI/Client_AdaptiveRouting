@@ -35,6 +35,29 @@ object TetherDetect {
             .minOrNull()
 
     /**
+     * `ip -o link show` 출력을 [Iface] 목록으로 파싱(§8 — root 셸 기반 테더 감지).
+     *
+     * Android 11+ 는 `NetworkInterface`(자바 API)로 앱이 소유하지 않은 테더 IF 를 못 본다 —
+     * 실기기(Pixel 8a·Android 16)에서 USB-C 테더 `ncm0` 가 감지 안 돼 스캐폴딩이 설치되지 않은 버그의
+     * 원인. root 셸의 `ip -o link show` 는 모든 IF 를 보여주므로 이 파서로 대체한다.
+     *
+     * 형식(예): `23: ncm0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 ... state UP ...`.
+     * `<플래그>` 에 `UP`(admin up)이 있으면 up=true. 이름은 `<idx>: <name>:` 에서 취하고 `@vlan` 접미는 제거.
+     */
+    fun parseIpLink(output: String): List<Iface> {
+        val re = Regex("""^\d+:\s+([^:@\s]+)(?:@\S+)?:\s+<([^>]*)>""")
+        return output.lineSequence()
+            .map { it.trim() }
+            .mapNotNull { line ->
+                val m = re.find(line) ?: return@mapNotNull null
+                val name = m.groupValues[1]
+                val flags = m.groupValues[2].split(',').map { it.trim() }.toSet()
+                Iface(name = name, up = "UP" in flags)
+            }
+            .toList()
+    }
+
+    /**
      * `ip neigh show dev <t>` 출력에서 첫 IPv4 이웃(PC IP) 추출(§7.4-5b, best-effort).
      * 예: `192.168.42.129 lladdr 00:11:.. REACHABLE`. 첫 토큰이 IPv4([RouteCommands.Guard.isIpv4])면 그것.
      * FAILED/INCOMPLETE 상태 줄은 IP 는 있으나 도달불가 — 우선순위 낮추되, 여기서는 첫 유효 IPv4 를

@@ -233,8 +233,14 @@ class RoutingForegroundService : Service() {
         val prb = PathProber(warm.wifiNetwork, warm.cellularNetwork).also { it.start() }
         val adp = QualityEstimatorAdapter(coll.samples, prb.results).also { it.start() }
 
-        // ── 1.5) TetherController(§8, Phase 4) ── 테더(PC) iface 감시. PC IP 는 root 셸 `ip neigh` 로 best-effort.
+        // ── 1.5) TetherController(§8, Phase 4) ── 테더(PC) iface 감시.
+        //   테더 IF 감지는 **root 셸 `ip -o link show` 우선**(자바 NetworkInterface 는 Android 11+ 에서 테더
+        //   IF(ncm0 등)를 못 봄 — 실기기 버그 원인). PC IP 는 `ip neigh` 로 best-effort.
         val tc = TetherController(
+            ipLinkProvider = {
+                if (!shell.available.value) null
+                else runCatching { shell.exec(RouteCommands.linkShow()).stdout }.getOrNull()
+            },
             pcIpResolver = { t ->
                 if (!shell.available.value) null
                 else runCatching {

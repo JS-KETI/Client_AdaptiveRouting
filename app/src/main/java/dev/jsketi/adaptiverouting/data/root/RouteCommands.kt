@@ -358,6 +358,12 @@ object RouteCommands {
         return "ip neigh show dev $t"
     }
 
+    /**
+     * 전체 링크(인터페이스) 목록(§8 — 테더 감지). `ip -o link show`. root 셸로 실행해야 테더 IF(ncm0 등)까지
+     * 보인다(자바 NetworkInterface 는 Android 11+ 에서 미소유 IF 를 못 봄). 인자 없음(안전).
+     */
+    fun linkShow(): String = "ip -o link show"
+
     // ────────────────────────── 바이너리 점검·탐색 (§7.7·F11) ──────────────────────────
 
     /** 바이너리 존재 확인(`command -v`). 부재 시 RC≠0(§7.7 시작 점검). 시스템 PATH만 본다. */

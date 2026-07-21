@@ -44,6 +44,28 @@ class TetherDetectTest {
         assertNull(TetherDetect.pickTether(listOf(Iface("eth0;x", true))))
     }
 
+    @Test fun `ip -o link show 파싱 — 실기기 ncm0 테더 감지`() {
+        // Pixel 8a·Android 16 실기기 형태(USB-C 테더 = ncm0). NetworkInterface 로는 안 보이던 IF.
+        val out = """
+            1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000\    link/loopback 00:00:00:00:00:00
+            2: rmnet1: <UP,LOWER_UP> mtu 1500 qdisc pfifo_fast state UNKNOWN mode DEFAULT group default qlen 1000\    link/[519]
+            23: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast state UP mode DORMANT group default qlen 1000\    link/ether aa:bb:cc:dd:ee:ff
+            41: ncm0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1000\    link/ether 12:34:56:78:9a:bc
+        """.trimIndent()
+        val ifaces = TetherDetect.parseIpLink(out)
+        // ncm0 이 파싱되고 UP 이며, pickTether 가 그것을 택해야 한다(과거엔 감지 실패로 스캐폴딩 미설치).
+        assertTrue("ncm0 파싱됨", ifaces.any { it.name == "ncm0" && it.up })
+        assertEquals("ncm0", TetherDetect.pickTether(ifaces))
+    }
+
+    @Test fun `ip -o link 에서 DOWN 인 테더는 제외`() {
+        val out = """
+            41: ncm0: <BROADCAST,MULTICAST> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\    link/ether 12:34:56:78:9a:bc
+        """.trimIndent()
+        // 플래그에 UP 없음 → up=false → pickTether 제외.
+        assertNull(TetherDetect.pickTether(TetherDetect.parseIpLink(out)))
+    }
+
     @Test fun `ip neigh 에서 첫 IPv4 PC IP`() {
         val out = """
             192.168.42.129 lladdr 00:11:22:33:44:55 REACHABLE

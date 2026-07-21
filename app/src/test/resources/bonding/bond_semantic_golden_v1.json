@@ -1,0 +1,272 @@
+{
+  "format": "ar-bond1-semantic-golden",
+  "version": 1,
+  "generator": "Client_AdaptiveRouting BondSemanticGoldenVectors (Kotlin oracle)",
+  "vectors": [
+    {
+      "name": "probe_request_minimal",
+      "description": "REQUEST with small field values",
+      "payload": "PROBE",
+      "hex": "010100000000000000000005000000000000000200000000000003e80000000000000007",
+      "result": "OK",
+      "probe": {
+        "kind": "REQUEST",
+        "healthEpoch": "5",
+        "legGeneration": "2",
+        "senderTimestampUs": "1000",
+        "echoProbeId": "7"
+      }
+    },
+    {
+      "name": "probe_response_echo",
+      "description": "RESPONSE echoes probe id and epoch with its own timestamp",
+      "payload": "PROBE",
+      "hex": "010200000000000000000005000000000000000200000000000007d00000000000000007",
+      "result": "OK",
+      "probe": {
+        "kind": "RESPONSE",
+        "healthEpoch": "5",
+        "legGeneration": "2",
+        "senderTimestampUs": "2000",
+        "echoProbeId": "7"
+      }
+    },
+    {
+      "name": "probe_max_unsigned",
+      "description": "every u64 field at its maximum",
+      "payload": "PROBE",
+      "hex": "01020000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "result": "OK",
+      "probe": {
+        "kind": "RESPONSE",
+        "healthEpoch": "18446744073709551615",
+        "legGeneration": "18446744073709551615",
+        "senderTimestampUs": "18446744073709551615",
+        "echoProbeId": "18446744073709551615"
+      }
+    },
+    {
+      "name": "probe_zero_fields",
+      "description": "all-zero u64 fields are valid",
+      "payload": "PROBE",
+      "hex": "010100000000000000000000000000000000000000000000000000000000000000000000",
+      "result": "OK",
+      "probe": {
+        "kind": "REQUEST",
+        "healthEpoch": "0",
+        "legGeneration": "0",
+        "senderTimestampUs": "0",
+        "echoProbeId": "0"
+      }
+    },
+    {
+      "name": "probe_truncated_35",
+      "description": "one byte short of the fixed probe size",
+      "payload": "PROBE",
+      "hex": "010100000000000000000005000000000000000200000000000003e800000000000000",
+      "result": "TRUNCATED_PAYLOAD"
+    },
+    {
+      "name": "probe_truncated_beats_version",
+      "description": "length is checked before version",
+      "payload": "PROBE",
+      "hex": "090100000000000000000005000000000000000200000000000003e800000000000000",
+      "result": "TRUNCATED_PAYLOAD"
+    },
+    {
+      "name": "probe_oversized_37",
+      "description": "one trailing byte beyond the fixed probe size",
+      "payload": "PROBE",
+      "hex": "010100000000000000000005000000000000000200000000000003e8000000000000000700",
+      "result": "OVERSIZED_PAYLOAD"
+    },
+    {
+      "name": "probe_version_0",
+      "description": "probe version 0 is unsupported",
+      "payload": "PROBE",
+      "hex": "000100000000000000000005000000000000000200000000000003e80000000000000007",
+      "result": "UNSUPPORTED_PAYLOAD_VERSION"
+    },
+    {
+      "name": "probe_version_beats_kind",
+      "description": "version is checked before kind",
+      "payload": "PROBE",
+      "hex": "020000000000000000000005000000000000000200000000000003e80000000000000007",
+      "result": "UNSUPPORTED_PAYLOAD_VERSION"
+    },
+    {
+      "name": "probe_kind_0",
+      "description": "probe kind 0 is unassigned",
+      "payload": "PROBE",
+      "hex": "010000000000000000000005000000000000000200000000000003e80000000000000007",
+      "result": "UNKNOWN_KIND"
+    },
+    {
+      "name": "probe_kind_3",
+      "description": "probe kind 3 is unassigned",
+      "payload": "PROBE",
+      "hex": "010300000000000000000005000000000000000200000000000003e80000000000000007",
+      "result": "UNKNOWN_KIND"
+    },
+    {
+      "name": "probe_reserved_nonzero",
+      "description": "reserved0 must decode as zero",
+      "payload": "PROBE",
+      "hex": "010100010000000000000005000000000000000200000000000003e80000000000000007",
+      "result": "NON_ZERO_RESERVED_FIELD"
+    },
+    {
+      "name": "report_uplink_minimal",
+      "description": "uplink report with largest-1 delivered",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0101010000000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007d0",
+      "result": "OK",
+      "report": {
+        "direction": "UPLINK_DELIVERY",
+        "observedLeg": "WIFI",
+        "statusFlags": 0,
+        "healthEpoch": "5",
+        "observedGeneration": "2",
+        "observedProbeId": "9",
+        "largestDeliveredDataId": "100",
+        "deliveryBitmapHex": "01000000000000000000000000000000",
+        "receiverTimestampUs": "2000"
+      }
+    },
+    {
+      "name": "report_downlink_bitmap_pattern",
+      "description": "bitmap bit0 covers largest-1 and bit127 covers largest-128",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0102020000000000000000050000000000000002000000000000000900000000000003e8ff00000000000000000000000000008000000000000007d0",
+      "result": "OK",
+      "report": {
+        "direction": "DOWNLINK_DELIVERY",
+        "observedLeg": "CELLULAR",
+        "statusFlags": 0,
+        "healthEpoch": "5",
+        "observedGeneration": "2",
+        "observedProbeId": "9",
+        "largestDeliveredDataId": "1000",
+        "deliveryBitmapHex": "ff000000000000000000000000000080",
+        "receiverTimestampUs": "2000"
+      }
+    },
+    {
+      "name": "report_backpressure_flag",
+      "description": "TUN_BACKPRESSURE is the only assigned status flag",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0101010100000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007d0",
+      "result": "OK",
+      "report": {
+        "direction": "UPLINK_DELIVERY",
+        "observedLeg": "WIFI",
+        "statusFlags": 1,
+        "healthEpoch": "5",
+        "observedGeneration": "2",
+        "observedProbeId": "9",
+        "largestDeliveredDataId": "100",
+        "deliveryBitmapHex": "01000000000000000000000000000000",
+        "receiverTimestampUs": "2000"
+      }
+    },
+    {
+      "name": "report_max_unsigned",
+      "description": "every u64 field at its maximum with a full bitmap",
+      "payload": "DELIVERY_REPORT",
+      "hex": "01020201ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "result": "OK",
+      "report": {
+        "direction": "DOWNLINK_DELIVERY",
+        "observedLeg": "CELLULAR",
+        "statusFlags": 1,
+        "healthEpoch": "18446744073709551615",
+        "observedGeneration": "18446744073709551615",
+        "observedProbeId": "18446744073709551615",
+        "largestDeliveredDataId": "18446744073709551615",
+        "deliveryBitmapHex": "ffffffffffffffffffffffffffffffff",
+        "receiverTimestampUs": "18446744073709551615"
+      }
+    },
+    {
+      "name": "report_probe_id_zero",
+      "description": "observed_probe_id 0 means no probe was observed",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0101010000000000000000050000000000000002000000000000000000000000000000640100000000000000000000000000000000000000000007d0",
+      "result": "OK",
+      "report": {
+        "direction": "UPLINK_DELIVERY",
+        "observedLeg": "WIFI",
+        "statusFlags": 0,
+        "healthEpoch": "5",
+        "observedGeneration": "2",
+        "observedProbeId": "0",
+        "largestDeliveredDataId": "100",
+        "deliveryBitmapHex": "01000000000000000000000000000000",
+        "receiverTimestampUs": "2000"
+      }
+    },
+    {
+      "name": "report_truncated_59",
+      "description": "one byte short of the fixed report size",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0101010000000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007",
+      "result": "TRUNCATED_PAYLOAD"
+    },
+    {
+      "name": "report_oversized_61",
+      "description": "one trailing byte beyond the fixed report size",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0101010000000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007d000",
+      "result": "OVERSIZED_PAYLOAD"
+    },
+    {
+      "name": "report_version_2",
+      "description": "report version 2 is unsupported",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0201010000000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007d0",
+      "result": "UNSUPPORTED_PAYLOAD_VERSION"
+    },
+    {
+      "name": "report_direction_0",
+      "description": "direction 0 is unassigned",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0100010000000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007d0",
+      "result": "UNKNOWN_DIRECTION"
+    },
+    {
+      "name": "report_direction_3",
+      "description": "direction 3 is unassigned",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0103010000000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007d0",
+      "result": "UNKNOWN_DIRECTION"
+    },
+    {
+      "name": "report_direction_beats_leg",
+      "description": "direction is checked before observed_leg",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0100000000000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007d0",
+      "result": "UNKNOWN_DIRECTION"
+    },
+    {
+      "name": "report_leg_0",
+      "description": "observed_leg 0 is unassigned",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0101000000000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007d0",
+      "result": "UNKNOWN_LEG"
+    },
+    {
+      "name": "report_leg_3",
+      "description": "observed_leg 3 is unassigned",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0101030000000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007d0",
+      "result": "UNKNOWN_LEG"
+    },
+    {
+      "name": "report_status_unknown_bit7",
+      "description": "status flag bit7 is unassigned",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0101018000000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007d0",
+      "result": "UNKNOWN_STATUS_FLAGS"
+    }
+  ]
+}

@@ -1,0 +1,131 @@
+{
+  "format": "ar-bond1-fragmentset-golden",
+  "version": 1,
+  "generator": "Client_AdaptiveRouting BondFragmentSetGoldenVectors (Kotlin oracle)",
+  "vectors": [
+    {
+      "name": "set_reassemble_out_of_order",
+      "description": "arrival order must not matter; assembly is by offset",
+      "datagrams": [
+        "0101000200001234000000000000002a0000000000000054000000030002000500020007020300000607",
+        "0101000200001234000000000000002a000000000000005400000003000200000003000700030000010203",
+        "0101000200001234000000000000002a0000000000000054000000030002000300020007010300000405"
+      ],
+      "result": "OK",
+      "assembledHex": "01020304050607"
+    },
+    {
+      "name": "set_single_unfragmented",
+      "description": "one canonical unfragmented packet is a complete set",
+      "datagrams": [
+        "0101000000001234000000000000002a000000000000005400000003000200000003000300010000030201"
+      ],
+      "result": "OK",
+      "assembledHex": "030201"
+    },
+    {
+      "name": "set_empty",
+      "description": "an empty collection is a set mismatch",
+      "datagrams": [],
+      "result": "FRAGMENT_SET_MISMATCH"
+    },
+    {
+      "name": "set_incomplete",
+      "description": "1 of 3 fragments is a set mismatch",
+      "datagrams": [
+        "0101000200001234000000000000002a000000000000005400000003000200000003000700030000010203"
+      ],
+      "result": "FRAGMENT_SET_MISMATCH"
+    },
+    {
+      "name": "set_identity_flow_id_mismatch",
+      "description": "individually valid datagrams whose flow_id differs cannot form a set",
+      "datagrams": [
+        "0101000200001234000000000000002a000000000000005400000003000200000003000700030000010203",
+        "0101000200001234000000000000002a0000000000000063000000030002000300020007010300000405",
+        "0101000200001234000000000000002a0000000000000054000000030002000500020007020300000607"
+      ],
+      "result": "FRAGMENT_SET_MISMATCH"
+    },
+    {
+      "name": "set_identity_mtu_epoch_mismatch",
+      "description": "fragments from different MTU epochs are never combined",
+      "datagrams": [
+        "0101000200001234000000000000002a000000000000005400000003000200000003000700030000010203",
+        "0101000200001234000000000000002a0000000000000054000000030009000300020007010300000405",
+        "0101000200001234000000000000002a0000000000000054000000030002000500020007020300000607"
+      ],
+      "result": "FRAGMENT_SET_MISMATCH"
+    },
+    {
+      "name": "set_duplicate_index",
+      "description": "the same frag_index appearing twice is rejected before reassembly",
+      "datagrams": [
+        "0101000200001234000000000000002a000000000000005400000003000200000003000700030000010203",
+        "0101000200001234000000000000002a0000000000000054000000030002000300020007000300000405",
+        "0101000200001234000000000000002a0000000000000054000000030002000500020007020300000607"
+      ],
+      "result": "DUPLICATE_FRAGMENT"
+    },
+    {
+      "name": "set_offset_gap",
+      "description": "bytes 2..3 are not covered by any fragment",
+      "datagrams": [
+        "0101000200001234000000000000002a0000000000000054000000030002000000020007000300000102",
+        "0101000200001234000000000000002a0000000000000054000000030002000300020007010300000405",
+        "0101000200001234000000000000002a0000000000000054000000030002000500020007020300000607"
+      ],
+      "result": "FRAGMENT_GAP"
+    },
+    {
+      "name": "set_offset_overlap",
+      "description": "fragment starting at 2 overlaps the fragment covering 0..3",
+      "datagrams": [
+        "0101000200001234000000000000002a000000000000005400000003000200000003000700030000010203",
+        "0101000200001234000000000000002a000000000000005400000003000200020003000701030000040506",
+        "0101000200001234000000000000002a0000000000000054000000030002000500020007020300000708"
+      ],
+      "result": "FRAGMENT_OVERLAP"
+    },
+    {
+      "name": "set_coverage_short",
+      "description": "contiguous tiles that still cover less than inner_total are a gap",
+      "datagrams": [
+        "0101000200001234000000000000002a0000000000000054000000030002000000020005000200000102",
+        "0101000200001234000000000000002a0000000000000054000000030002000200020005010200000304"
+      ],
+      "result": "FRAGMENT_GAP"
+    },
+    {
+      "name": "set_per_datagram_error_first",
+      "description": "a zero-length fragmented datagram fails envelope validation before any set rule",
+      "datagrams": [
+        "0101000200001234000000000000002a000000000000005400000003000200000003000700030000010203",
+        "0101000200001234000000000000002a000000000000005400000003000200030000000701030000",
+        "0101000200001234000000000000002a0000000000000054000000030002000500020007020300000607"
+      ],
+      "result": "INVALID_FRAGMENT"
+    },
+    {
+      "name": "encode_tunnel_id_out_of_range",
+      "description": "tunnelId above u32 cannot be encoded",
+      "encodeField": "tunnelId",
+      "encodeValue": "4294967296",
+      "result": "FIELD_OUT_OF_RANGE"
+    },
+    {
+      "name": "encode_flow_seq_out_of_range",
+      "description": "flowSeq above u32 cannot be encoded",
+      "encodeField": "flowSeq",
+      "encodeValue": "4294967296",
+      "result": "FIELD_OUT_OF_RANGE"
+    },
+    {
+      "name": "encode_mtu_epoch_out_of_range",
+      "description": "mtuEpoch above u16 cannot be encoded",
+      "encodeField": "mtuEpoch",
+      "encodeValue": "65536",
+      "result": "FIELD_OUT_OF_RANGE"
+    }
+  ]
+}

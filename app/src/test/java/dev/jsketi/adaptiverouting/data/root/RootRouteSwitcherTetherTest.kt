@@ -46,7 +46,7 @@ class RootRouteSwitcherTetherTest {
         assertTrue("셀 MASQUERADE", ex.contains("iptables -t nat -A ADAPT_NAT -o rmnet1 -j MASQUERADE"))
         assertTrue("테더→WiFi forward", ex.contains("iptables -A ADAPT_FWD -i eth0 -o wlan0 -j ACCEPT"))
         assertTrue("DNS DNAT udp", ex.any { it.contains("PREROUTING -i eth0 -p udp --dport 53") })
-        assertTrue("MSS 클램프", ex.any { it.contains("--clamp-mss-to-pmtu") })
+        assertTrue("MSS 고정 클램프", ex.any { it.contains("TCPMSS --set-mss") })
         assertTrue("v6 차단", ex.contains("ip6tables -A FORWARD -i eth0 -j DROP"))
         assertTrue("TetherScaffold(installed) 이벤트",
             events.any { it is SwitchEvent.TetherScaffold && it.installed && it.iface == "eth0" })

@@ -43,10 +43,12 @@ class RouteCommandsPhase4Test {
         assertTrue(RouteCommands.dnsDnatDel("eth0", "udp").startsWith("iptables -t nat -D PREROUTING"))
     }
 
-    @Test fun `MSS 클램프·IPv6 차단`() {
-        assertTrue(RouteCommands.mssClampAdd().contains("--clamp-mss-to-pmtu"))
+    @Test fun `MSS 고정 클램프·IPv6 차단`() {
+        // 고정 MSS(--set-mss)로 셀룰러 MTU 블랙홀 차단(clamp-to-pmtu 는 낙관 MTU 의존이라 부적합).
+        assertTrue(RouteCommands.mssClampAdd().contains("--set-mss 1360"))
         assertTrue(RouteCommands.mssClampAdd().contains("-A FORWARD"))
         assertTrue(RouteCommands.mssClampDel().contains("-D FORWARD"))
+        assertTrue(RouteCommands.mssClampAdd(1400).contains("--set-mss 1400"))
         assertEquals("ip6tables -A FORWARD -i eth0 -j DROP", RouteCommands.ip6ForwardDrop("eth0"))
         assertEquals("ip6tables -D FORWARD -i eth0 -j DROP", RouteCommands.ip6ForwardDropDel("eth0"))
     }

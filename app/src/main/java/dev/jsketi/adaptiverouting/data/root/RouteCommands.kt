@@ -308,13 +308,28 @@ object RouteCommands {
 
     // ── MSS 클램프 (§7.3 — 셀 MTU~1400 vs WiFi 1500, PMTU 블랙홀 방지) ──
 
-    /** TCP SYN 의 MSS 를 경로 PMTU 에 맞춰 클램프(§7.3). mangle FORWARD. */
-    fun mssClampAdd(): String =
-        "iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"
+    /**
+     * 고정 MSS 클램프 기본값(§7.3). 셀룰러는 통신사 캡슐화(GTP-U 등)로 실제 전송 가능 크기가 ~1400 인데
+     * rmnet 인터페이스 MTU 는 흔히 1500 으로 낙관 보고돼 `--clamp-mss-to-pmtu` 가 MSS 를 1460 으로만 낮춘다
+     * → 1500B 패킷이 통신사에서 조용히 드롭(블랙홀). MSS 1360(=IP 1400B)로 **고정 캡**해 이를 원천 차단한다.
+     * 실기기(Pixel 8a·rmnet1) 실측: 작은 전송만 통과하고 큰 전송이 멈추던 증상의 해결책. 튜닝 가능.
+     */
+    const val MSS_CLAMP: Int = 1360
+
+    /**
+     * TCP SYN 의 MSS 를 고정값으로 캡(§7.3). mangle FORWARD. `--set-mss` 는 현재 MSS 가 더 크면 낮추기만
+     * 하므로(올리지 않음) 안전. clamp-to-pmtu 와 달리 인터페이스 MTU 낙관값에 의존하지 않아 블랙홀을 막는다.
+     */
+    fun mssClampAdd(mss: Int = MSS_CLAMP): String {
+        require(mss in 400..1460) { "MSS 범위 밖: $mss" }
+        return "iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss $mss"
+    }
 
     /** MSS 클램프 제거(원복·멱등 청소). */
-    fun mssClampDel(): String =
-        "iptables -t mangle -D FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"
+    fun mssClampDel(mss: Int = MSS_CLAMP): String {
+        require(mss in 400..1460) { "MSS 범위 밖: $mss" }
+        return "iptables -t mangle -D FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss $mss"
+    }
 
     // ── IPv6 차단 (§7.5 — 테더 v6 를 살려두면 PC 가 v6 로 전환을 우회) ──
 

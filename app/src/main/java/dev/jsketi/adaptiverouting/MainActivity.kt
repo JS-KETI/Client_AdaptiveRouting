@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.jsketi.adaptiverouting.data.bonding.transport.BondLegProbeState
+import dev.jsketi.adaptiverouting.data.bonding.transport.BondLegProbeStatus
 import dev.jsketi.adaptiverouting.data.log.LogExporter
 import dev.jsketi.adaptiverouting.data.network.CellSignal
 import dev.jsketi.adaptiverouting.domain.model.DetectorLevel
@@ -52,6 +54,7 @@ import dev.jsketi.adaptiverouting.domain.model.NetworkPath
 import dev.jsketi.adaptiverouting.domain.model.PathQuality
 import dev.jsketi.adaptiverouting.domain.usecase.DecisionEvent
 import dev.jsketi.adaptiverouting.domain.usecase.FsmState
+import dev.jsketi.adaptiverouting.service.BondingFeasibilityState
 import dev.jsketi.adaptiverouting.service.RoutingForegroundService
 import dev.jsketi.adaptiverouting.ui.theme.AdaptiveRoutingTheme
 import dev.jsketi.adaptiverouting.vm.MainViewModel
@@ -95,6 +98,7 @@ class MainActivity : ComponentActivity() {
                 val preferenceControlAvailable by vm.preferenceControlAvailable.collectAsState()
                 val diagVerbose by vm.diagVerbose.collectAsState()
                 val diagLogBytes by vm.diagLogBytes.collectAsState()
+                val bondingFeasibility by vm.bondingFeasibility.collectAsState()
                 Scaffold(modifier = Modifier.fillMaxSize()) { padding ->
                     MainScreen(
                         running = running,
@@ -111,6 +115,7 @@ class MainActivity : ComponentActivity() {
                         reapplyStorm = reapplyStorm,
                         realSwitchEnabled = realSwitchEnabled,
                         preferenceControlAvailable = preferenceControlAvailable,
+                        bondingFeasibility = bondingFeasibility,
                         diagVerbose = diagVerbose,
                         diagLogBytes = diagLogBytes,
                         onStart = { RoutingForegroundService.start(this) },
@@ -147,6 +152,7 @@ class MainActivity : ComponentActivity() {
 
     private fun maybeRequestCellPermissions() {
         val perms = arrayOf(
+            Manifest.permission.ACCESS_COARSE_LOCATION,
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.READ_PHONE_STATE,
         )
@@ -204,6 +210,7 @@ private fun MainScreen(
     reapplyStorm: Boolean,
     realSwitchEnabled: Boolean,
     preferenceControlAvailable: Boolean,
+    bondingFeasibility: BondingFeasibilityState,
     diagVerbose: Boolean,
     diagLogBytes: Long,
     onStart: () -> Unit,
@@ -251,6 +258,10 @@ private fun MainScreen(
 
         // FSM 상태 + AUTO/MANUAL 토글 (산출물 A §6·§11).
         FsmCard(fsm = fsm, running = running, onSetMode = onSetMode)
+
+        Spacer(Modifier.height(12.dp))
+
+        BondingFeasibilityCard(running = running, state = bondingFeasibility)
 
         Spacer(Modifier.height(12.dp))
 
@@ -381,6 +392,95 @@ private fun DiagCard(
     }
 }
 
+/** Operator relay를 향한 Phase 0 dual-leg gate. 실제 session bonding과 명확히 구분해 표시한다. */
+@Composable
+private fun BondingFeasibilityCard(
+    running: Boolean,
+    state: BondingFeasibilityState,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text(
+                "멀티패스 본딩 준비 (Phase 0)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(6.dp))
+
+            when {
+                state.configurationError != null -> Text(
+                    text = "릴레이 설정 오류: ${state.configurationError}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                !state.configured -> Text(
+                    text = "릴레이 미설정 — 빌드 시 bondProbeHost와 bondProbePort를 지정하면 검증을 시작합니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                !running -> Text(
+                    text = "서비스를 시작하면 USB 테더 연결을 기다립니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                state.tetherInterface == null -> Text(
+                    text = "USB 테더 PC 연결 대기 — 연결 전에는 probe와 wake lock을 사용하지 않습니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            if (state.configured) {
+                Spacer(Modifier.height(6.dp))
+                MonoRow("USB 테더", state.tetherInterface ?: "없음")
+                MonoRow("WiFi leg", bondLegSummary(state.wifi))
+                MonoRow("Cell leg", bondLegSummary(state.cellular))
+                MonoRow("화면 OFF 유지", if (state.wakeLockHeld) "활성" else "비활성")
+                val gateFailed = state.wifi.status == BondLegProbeStatus.FAILED ||
+                    state.cellular.status == BondLegProbeStatus.FAILED
+                val gateText = when {
+                    !running || !state.active -> "대기"
+                    state.bothLegsReady -> "양쪽 최근 UDP/443 1,200B echo 성공"
+                    gateFailed -> "실패"
+                    else -> "검증 중"
+                }
+                Text(
+                    text = "Gate: $gateText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when {
+                        !running || !state.active -> MaterialTheme.colorScheme.onSurfaceVariant
+                        state.bothLegsReady -> MaterialTheme.colorScheme.primary
+                        gateFailed -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+
+            Text(
+                text = "이 카드는 두 물리 경로의 도달성만 검증합니다. QUIC 릴레이와 PC TUN 데이터 평면이 연결되기 전에는 기존 세션을 보존하는 본딩이 동작하지 않습니다.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+    }
+}
+
+private fun bondLegSummary(state: BondLegProbeState): String {
+    val status = when (state.status) {
+        BondLegProbeStatus.STOPPED -> "중지"
+        BondLegProbeStatus.DISABLED -> "비활성"
+        BondLegProbeStatus.UNAVAILABLE -> "경로 없음"
+        BondLegProbeStatus.PROBING -> if (state.validatedPayloadBytes != null) "READY 재확인 중" else "검증 중"
+        BondLegProbeStatus.READY -> "READY"
+        BondLegProbeStatus.FAILED -> "실패"
+    }
+    val details = buildList {
+        state.rttMs?.let { add(String.format(Locale.US, "%.1fms", it)) }
+        state.validatedPayloadBytes?.let { add("${it}B") }
+        if (state.generation > 0L) add("gen=${state.generation}")
+        state.error?.takeIf { it.isNotBlank() }?.let { add(it.replace('\n', ' ').take(64)) }
+    }
+    return if (details.isEmpty()) status else "$status (${details.joinToString()})"
+}
+
 /**
  * FSM 상태 카드 + AUTO/MANUAL 토글 (산출물 A §6·§11).
  * MANUAL 선택 시 경로(WiFi/셀) 지정 칩을 노출한다.
@@ -431,7 +531,7 @@ private fun FsmCard(
 }
 
 /**
- * root·실전환 제어 카드 (산출물 A §7·§11).
+ * root·직접 기본망 전환 제어 카드 (산출물 A §7·§11).
  *
  * - root 상태 배너: 미확보 시 "모니터 전용 모드"(F6) 경고.
  * - 실전환(root) 토글: 기본 OFF(dry-run). ON 시 OS 기본망 선호를 실제 전환한다.
@@ -452,7 +552,7 @@ private fun RootControlCard(
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
-            Text("실전환 (root)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("기본망 전환 (root·직접 폴백)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
 
             // root 상태 배너 (F6 모니터 전용).
@@ -488,7 +588,7 @@ private fun RootControlCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "실전환(root) 활성화",
+                    text = "직접 기본망 전환 활성화",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Switch(
@@ -498,7 +598,11 @@ private fun RootControlCard(
                 )
             }
             Text(
-                text = if (realSwitchEnabled) "실제 커널 라우팅을 전환합니다." else "dry-run — 결정만 로깅하고 실제 전환은 하지 않습니다.",
+                text = if (realSwitchEnabled) {
+                    "Android 기본망을 직접 바꿉니다. 외부 IP가 달라질 수 있어 기존 TCP 세션 보존은 보장하지 않습니다."
+                } else {
+                    "dry-run — 결정만 로깅하고 실제 전환은 하지 않습니다."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 2.dp),
             )

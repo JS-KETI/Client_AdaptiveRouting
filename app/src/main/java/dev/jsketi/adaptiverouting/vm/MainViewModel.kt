@@ -6,6 +6,7 @@ import dev.jsketi.adaptiverouting.domain.model.NetworkPath
 import dev.jsketi.adaptiverouting.domain.model.PathQuality
 import dev.jsketi.adaptiverouting.domain.usecase.DecisionEvent
 import dev.jsketi.adaptiverouting.domain.usecase.FsmState
+import dev.jsketi.adaptiverouting.service.BondingFeasibilityState
 import dev.jsketi.adaptiverouting.service.DetectionState
 import kotlinx.coroutines.flow.StateFlow
 
@@ -69,4 +70,7 @@ class MainViewModel : ViewModel() {
 
     /** 현재 진단 로그 총 바이트(UI 사용량 표시). */
     val diagLogBytes: StateFlow<Long> = DetectionState.diagLogBytes
+
+    /** Phase 0 operator relay를 향한 WiFi·cell 동시 UDP/443 readiness. */
+    val bondingFeasibility: StateFlow<BondingFeasibilityState> = DetectionState.bondingFeasibility
 }

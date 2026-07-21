@@ -1,5 +1,7 @@
 package dev.jsketi.adaptiverouting.service
 
+import dev.jsketi.adaptiverouting.data.bonding.transport.BondLegProbeState
+import dev.jsketi.adaptiverouting.data.bonding.transport.BondTransportLeg
 import dev.jsketi.adaptiverouting.data.network.CellSignal
 import dev.jsketi.adaptiverouting.domain.model.NetworkPath
 import dev.jsketi.adaptiverouting.domain.model.PathQuality
@@ -9,6 +11,7 @@ import dev.jsketi.adaptiverouting.domain.usecase.FsmState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * Service ↔ UI 상태 공유 (산출물 A §11).
@@ -93,6 +96,11 @@ object DetectionState {
     /** 현재 진단 로그 총 바이트(UI 사용량 표시). */
     val diagLogBytes: StateFlow<Long> = _diagLogBytes.asStateFlow()
 
+    // ── Multipath bonding Phase 0: operator relay를 향한 network-bound UDP/443 동시 echo ──
+
+    private val _bondingFeasibility = MutableStateFlow(BondingFeasibilityState())
+    val bondingFeasibility: StateFlow<BondingFeasibilityState> = _bondingFeasibility.asStateFlow()
+
     fun setRunning(v: Boolean) { _running.value = v }
     fun updateQuality(v: Map<NetworkPath, PathQuality>) { _quality.value = v }
     fun updateOsDefaultPath(v: NetworkPath?) { _osDefaultPath.value = v }
@@ -112,6 +120,23 @@ object DetectionState {
     fun updatePreferenceControlAvailable(v: Boolean) { _preferenceControlAvailable.value = v }
     fun updateDiagVerbose(v: Boolean) { _diagVerbose.value = v }
     fun updateDiagLogBytes(v: Long) { _diagLogBytes.value = v }
+    fun updateBondConfiguration(configured: Boolean, error: String? = null) {
+        _bondingFeasibility.update { it.copy(configured = configured, configurationError = error) }
+    }
+    fun updateBondTetherInterface(iface: String?) {
+        _bondingFeasibility.update { it.copy(tetherInterface = iface) }
+    }
+    fun updateBondWakeLockHeld(held: Boolean) {
+        _bondingFeasibility.update { it.copy(wakeLockHeld = held) }
+    }
+    fun updateBondLeg(state: BondLegProbeState) {
+        _bondingFeasibility.update { current ->
+            when (state.leg) {
+                BondTransportLeg.WIFI -> current.copy(wifi = state)
+                BondTransportLeg.CELLULAR -> current.copy(cellular = state)
+            }
+        }
+    }
 
     /** 서비스 중지 시 값 초기화(UI 가 stale 데이터를 붙잡지 않도록). */
     fun reset() {
@@ -128,5 +153,11 @@ object DetectionState {
         _reapplyCount.value = 0
         _reapplyStorm.value = false
         _preferenceControlAvailable.value = false
+        _bondingFeasibility.update { current ->
+            BondingFeasibilityState(
+                configured = current.configured,
+                configurationError = current.configurationError,
+            )
+        }
     }
 }

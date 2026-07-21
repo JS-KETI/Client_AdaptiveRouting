@@ -17,7 +17,8 @@ import java.net.NetworkInterface
 /**
  * 테더(PC) 인터페이스 감시기 (산출물 A §8, Phase 4).
  *
- * 주기적으로 시스템 iface 를 열거해 UP 인 테더(eth·usb·rndis·ncm 접두사) 를 찾고 [tetherIface] 로 노출한다.
+ * 주기적으로 시스템 iface 를 열거해 admin UP + carrier인 테더(eth·usb·rndis·ncm 접두사)를 찾고
+ * [tetherIface] 로 노출한다.
  * 새 기본망 선호 실행부가 이 값을 받아 netd 우선순위 21000의 stock 테더 upstream 규칙을 검증한다.
  * 앱은 별도 NAT/pref1000 규칙을 만들지 않는다. 판정 로직은 [TetherDetect](순수).
  *
@@ -89,8 +90,14 @@ class TetherController(
         /** 시스템 iface 열거(기본). 예외 시 빈 목록(감지 실패 = 테더 없음으로 degrade). */
         private fun enumerateSystemIfaces(): List<TetherDetect.Iface> =
             runCatching {
-                NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().map {
-                    TetherDetect.Iface(name = it.name, up = runCatching { it.isUp }.getOrDefault(false))
+                NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().map { networkInterface ->
+                    // Java API에는 Linux LOWER_UP/carrier 정보가 없다. 증명 불가능한 fallback을 PC 연결로
+                    // 간주하면 무기한 probe/wake lock이 생길 수 있으므로 carrier=false로 fail closed한다.
+                    TetherDetect.Iface(
+                        name = networkInterface.name,
+                        up = runCatching { networkInterface.isUp }.getOrDefault(false),
+                        carrier = false,
+                    )
                 }
             }.getOrDefault(emptyList())
     }

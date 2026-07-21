@@ -1,5 +1,6 @@
 package dev.jsketi.adaptiverouting.service
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,13 +10,21 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import dev.jsketi.adaptiverouting.BuildConfig
 import dev.jsketi.adaptiverouting.MainActivity
 import dev.jsketi.adaptiverouting.R
 import dev.jsketi.adaptiverouting.data.NetworkPreferenceSwitchExecutor
 import dev.jsketi.adaptiverouting.data.QualityEstimatorAdapter
 import dev.jsketi.adaptiverouting.data.RoutingDecisionAdapter
+import dev.jsketi.adaptiverouting.data.bonding.DeviceInteractiveMonitor
+import dev.jsketi.adaptiverouting.data.bonding.transport.AndroidDualLegProbeController
+import dev.jsketi.adaptiverouting.data.bonding.transport.BondLegProbeState
+import dev.jsketi.adaptiverouting.data.bonding.transport.BondLegProbeStatus
+import dev.jsketi.adaptiverouting.data.bonding.transport.DualLegProbeConfig
+import dev.jsketi.adaptiverouting.data.bonding.transport.UdpEchoEndpoint
 import dev.jsketi.adaptiverouting.data.log.DiagCategory
 import dev.jsketi.adaptiverouting.data.log.DiagFields
 import dev.jsketi.adaptiverouting.data.log.DiagLevel
@@ -41,6 +50,7 @@ import dev.jsketi.adaptiverouting.domain.usecase.Mode
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -74,6 +84,14 @@ class RoutingForegroundService : Service() {
     private var adapter: QualityEstimatorAdapter? = null
     private var decisionAdapter: RoutingDecisionAdapter? = null
 
+    // Multipath Phase 0: USB PC가 연결된 동안만 두 Network에 고정한 UDP/443 echo와 wake lock을 유지한다.
+    private var dualLegProbe: AndroidDualLegProbeController? = null
+    private var interactiveMonitor: DeviceInteractiveMonitor? = null
+    private var bondingWakeLock: PowerManager.WakeLock? = null
+    private val bondingLifecycleLock = Any()
+    private var bondTetherJob: Job? = null
+    private var bondProbeStarted = false
+
     // 진단 로거(지침): 프로세스 수명 동안 유지. onCreate 에서 생성·크래시 핸들러 등록, onDestroy 에서 stop.
     // 감지 시작/중지와 독립(LIFECYCLE·ERROR 는 서비스 생성 시점부터 기록). 실전환 셸 래핑·SAMPLE 펌프에 사용.
     private var diag: DiagLogger? = null
@@ -86,7 +104,7 @@ class RoutingForegroundService : Service() {
     @Volatile private var capabilityHolder =
         PreferenceCapabilities(wifiScoreControl = false, ipRuleInspection = false)
 
-    private var started = false
+    @Volatile private var started = false
 
     override fun onCreate() {
         super.onCreate()
@@ -126,7 +144,7 @@ class RoutingForegroundService : Service() {
                 return START_STICKY
             }
             ACTION_FAILSAFE_RESTORE -> {
-                startAsForeground(failsafeOnly = true)
+                startAsForeground()
                 restoreFailsafeAndStop(startId)
                 return START_NOT_STICKY
             }
@@ -238,6 +256,47 @@ class RoutingForegroundService : Service() {
         ).also { it.start() }
         tetherController = tc
 
+        // ── 1.7) Multipath Phase 0 ── operator relay가 있을 때만 USB PC 수명에 맞춰 dual-leg UDP/443 gate를 연다.
+        // 주소 미설정은 정상적인 DISABLED 상태이며 임의의 공용 endpoint로 트래픽을 보내지 않는다.
+        var bondConfigurationError: String? = null
+        val bondEndpoint = BuildConfig.BOND_PROBE_HOST.trim().takeIf { it.isNotEmpty() }?.let { host ->
+            runCatching { UdpEchoEndpoint(host, BuildConfig.BOND_PROBE_PORT) }
+                .onFailure {
+                    bondConfigurationError = "${it.javaClass.simpleName}: ${it.message.orEmpty().take(160)}"
+                    diag?.logError("bond_probe_configuration", it)
+                }
+                .getOrNull()
+        }
+        DetectionState.updateBondConfiguration(
+            configured = bondEndpoint != null,
+            error = bondConfigurationError,
+        )
+
+        val screenState = bondEndpoint?.let {
+            DeviceInteractiveMonitor(this).also { monitor -> monitor.start() }
+        }
+        interactiveMonitor = screenState
+        val bondController = bondEndpoint?.let { endpoint ->
+            AndroidDualLegProbeController(
+                wifiNetwork = warm.wifiNetwork,
+                cellularNetwork = warm.cellularNetwork,
+                config = DualLegProbeConfig(endpoint = endpoint),
+                deviceInteractive = checkNotNull(screenState).interactive,
+            )
+        }
+        dualLegProbe = bondController
+
+        bondController?.let { controller ->
+            scope.launch { controller.wifiState.collect(::onBondLegProbeState) }
+            scope.launch { controller.cellularState.collect(::onBondLegProbeState) }
+        }
+        bondTetherJob = scope.launch {
+            tc.tetherIface.collect { iface ->
+                DetectionState.updateBondTetherInterface(iface)
+                reconcileBondProbeLifecycle(iface)
+            }
+        }
+
         // ── 2) 기본망 선호 실행부 ── route/NAT를 만들지 않고 OS 기본망 + netd 테더 upstream을 검증한다.
         val sw = RootNetworkPreferenceSwitcher(
             shell = shell,
@@ -344,6 +403,113 @@ class RoutingForegroundService : Service() {
         Log.i(TAG, "감지+판정+기본망 선호 계층 기동 완료")
     }
 
+    /** Tether callback과 stopDetection의 check/start/stop을 같은 lock에서 직렬화해 orphan probe를 막는다. */
+    private fun reconcileBondProbeLifecycle(tetherIface: String?) {
+        synchronized(bondingLifecycleLock) {
+            val controller = dualLegProbe
+            val shouldRun = started && tetherIface != null && controller != null
+            if (shouldRun && !bondProbeStarted) {
+                setBondWakeLockHeld(true)
+                runCatching { checkNotNull(controller).start() }
+                    .onSuccess {
+                        bondProbeStarted = true
+                        diag?.log(
+                            DiagCategory.LIFECYCLE,
+                            DiagLevel.INFO,
+                            listOf("event" to "bond_phase0_started", "tetherIface" to tetherIface),
+                        )
+                    }
+                    .onFailure {
+                        setBondWakeLockHeld(false)
+                        diag?.logError("bond_phase0_start", it)
+                    }
+            } else if (!shouldRun && bondProbeStarted) {
+                controller?.stop()
+                bondProbeStarted = false
+                setBondWakeLockHeld(false)
+                diag?.log(
+                    DiagCategory.LIFECYCLE,
+                    DiagLevel.INFO,
+                    listOf(
+                        "event" to "bond_phase0_stopped",
+                        "reason" to if (!started) "service_stopping" else "tether_detached",
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Producer를 차단한 뒤 같은 lifecycle lock에서 controller와 wake lock을 함께 정리한다. */
+    private fun stopBondingPhase0() {
+        bondTetherJob?.cancel()
+        bondTetherJob = null
+        synchronized(bondingLifecycleLock) {
+            dualLegProbe?.stop()
+            dualLegProbe = null
+            bondProbeStarted = false
+            setBondWakeLockHeld(false)
+        }
+        interactiveMonitor?.stop()
+        interactiveMonitor = null
+    }
+
+    /** Phase 0 결과를 UI와 구조화 로그에 함께 반영한다. PROBING은 직전 성공값을 보존하므로 DEBUG로만 남긴다. */
+    private fun onBondLegProbeState(state: BondLegProbeState) {
+        DetectionState.updateBondLeg(state)
+        val level = when (state.status) {
+            BondLegProbeStatus.FAILED -> DiagLevel.WARN
+            BondLegProbeStatus.PROBING -> DiagLevel.DEBUG
+            else -> DiagLevel.INFO
+        }
+        diag?.log(
+            DiagCategory.LEG,
+            level,
+            listOf(
+                "event" to "phase0_udp_echo",
+                "leg" to state.leg.name,
+                "status" to state.status.name,
+                "networkHandle" to state.networkHandle,
+                "generation" to state.generation,
+                "attempt" to state.attempt,
+                "rttMs" to state.rttMs,
+                "payloadBytes" to state.validatedPayloadBytes,
+                "nextProbeDelayMs" to state.nextProbeDelayMs,
+                "error" to state.error,
+            ),
+        )
+    }
+
+    /** USB PC + configured relay 수명에 한정된 partial wake lock. 서비스 종료 경로에서 반드시 해제한다. */
+    // 장기 네트워크 측정용 lock이므로 timeout 대신 테더 해제와 stopBondingPhase0에서 명시적으로 해제한다.
+    @SuppressLint("WakelockTimeout", "Wakelock")
+    @Synchronized
+    private fun setBondWakeLockHeld(hold: Boolean) {
+        val before = bondingWakeLock?.isHeld == true
+        if (hold && !before) {
+            val lock = bondingWakeLock ?: requireNotNull(getSystemService(PowerManager::class.java))
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:bond-phase0")
+                .also {
+                    it.setReferenceCounted(false)
+                    bondingWakeLock = it
+                }
+            runCatching { lock.acquire() }
+                .onFailure { diag?.logError("bond_wake_lock_acquire", it) }
+        } else if (!hold && before) {
+            runCatching { bondingWakeLock?.release() }
+                .onFailure { diag?.logError("bond_wake_lock_release", it) }
+        }
+
+        val held = bondingWakeLock?.isHeld == true
+        DetectionState.updateBondWakeLockHeld(held)
+        if (before != held) {
+            diag?.log(
+                DiagCategory.LIFECYCLE,
+                DiagLevel.INFO,
+                listOf("event" to "bond_wake_lock", "held" to held),
+            )
+        }
+    }
+
     /**
      * 1s 주기 reconcile 워치독(§7.6). netd 덮어쓰기(IF down/up)·외부 간섭을 이벤트+주기로 방어한다.
      * 여기서는 주기 tick 을 담당하고, WarmKeeper 핸들/LinkProperties 변화 흡수는 reconcile() 내부가 처리한다
@@ -443,6 +609,7 @@ class RoutingForegroundService : Service() {
         if (!started) return
         started = false
         decisionAdapter?.stop(); decisionAdapter = null
+        stopBondingPhase0()
         switcher?.let { sw ->
             runCatching { runBlocking(Dispatchers.IO) { sw.restoreDefault() } }
                 .onFailure { Log.w(TAG, "기본망 원복 실패(lease failsafe 대기): ${it.message}") }
@@ -451,7 +618,7 @@ class RoutingForegroundService : Service() {
         tetherController?.stop(); tetherController = null
         serviceScope?.cancel()
         serviceScope = null
-        // 역순: Adapter → Prober → Collector → WarmKeeper → RootShell
+        // 역순: Bond probe → Adapter → Prober → Collector → WarmKeeper → RootShell
         adapter?.stop(); adapter = null
         prober?.stop(); prober = null
         collector?.stop(); collector = null
@@ -461,16 +628,12 @@ class RoutingForegroundService : Service() {
         Log.i(TAG, "감지+판정+기본망 선호 계층 정리 완료")
     }
 
-    private fun startAsForeground(failsafeOnly: Boolean = false) {
+    private fun startAsForeground() {
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            // BOOT_COMPLETED에서는 dataSync FGS 시작 제한을 피하고, 네트워크 설정 작업에 맞는 connectedDevice만 사용.
-            val types = if (failsafeOnly) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            }
+            // 장시간 USB 테더·두 경로를 유지하는 서비스이므로 Android 15 시간 제한이 있는 dataSync에 의존하지 않는다.
+            // 부팅 failsafe도 같은 네트워크 설정 작업이며 CHANGE_NETWORK_STATE prerequisite를 충족한다.
+            val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
             startForeground(
                 NOTIFICATION_ID,
                 notification,

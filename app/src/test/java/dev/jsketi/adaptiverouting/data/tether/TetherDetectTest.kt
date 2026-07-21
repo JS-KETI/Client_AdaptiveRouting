@@ -54,8 +54,16 @@ class TetherDetectTest {
         """.trimIndent()
         val ifaces = TetherDetect.parseIpLink(out)
         // ncm0 이 파싱되고 UP 이며, pickTether 가 그것을 택해야 한다(과거엔 감지 실패로 스캐폴딩 미설치).
-        assertTrue("ncm0 파싱됨", ifaces.any { it.name == "ncm0" && it.up })
+        assertTrue("ncm0 파싱됨", ifaces.any { it.name == "ncm0" && it.up && it.carrier })
         assertEquals("ncm0", TetherDetect.pickTether(ifaces))
+    }
+
+    @Test fun `admin UP 이지만 carrier 없는 테더는 PC 연결로 보지 않음`() {
+        val out = "41: ncm0: <BROADCAST,MULTICAST,UP> mtu 1500 qdisc noop state DOWN"
+        val parsed = TetherDetect.parseIpLink(out)
+        assertTrue(parsed.single().up)
+        assertFalse(parsed.single().carrier)
+        assertNull(TetherDetect.pickTether(parsed))
     }
 
     @Test fun `ip -o link 에서 DOWN 인 테더는 제외`() {

@@ -11,7 +11,7 @@ import dev.jsketi.adaptiverouting.data.preference.NetworkPreferenceCommands
  *
  * ## 테더 iface 식별
  * USB-이더넷/RNDIS 테더는 eth·usb·rndis·ncm 접두사로 나타난다(§8). wlan·rmnet·ccmni·lo·dummy 등 업스트림·
- * 루프백은 제외한다. UP 인 테더 iface 중 이름 오름차순 첫 번째를 택한다(결정론).
+ * 루프백은 제외한다. admin UP이면서 carrier LOWER_UP인 테더 iface 중 이름 오름차순 첫 번째를 택한다(결정론).
  */
 object TetherDetect {
 
@@ -19,19 +19,24 @@ object TetherDetect {
     private val TETHER_PREFIXES = listOf("eth", "usb", "rndis", "ncm")
 
     /** iface 열거 항목(순수 — NetworkInterface 등에서 채워 주입). */
-    data class Iface(val name: String, val up: Boolean)
+    data class Iface(
+        val name: String,
+        val up: Boolean,
+        /** 실제 link carrier. Java fallback처럼 알 수 없는 호출자는 기존 [up] 값을 기본 사용한다. */
+        val carrier: Boolean = up,
+    )
 
     /** 이름이 테더 후보인가(접두사 매칭). */
     fun isTetherName(name: String): Boolean = TETHER_PREFIXES.any { name.startsWith(it) }
 
     /**
-     * UP 인 테더 iface 중 이름 오름차순 첫 번째를 택한다(§8). 없으면 null.
+     * UP + carrier 인 테더 iface 중 이름 오름차순 첫 번째를 택한다(§8). 없으면 null.
      * 이름은 [NetworkPreferenceCommands.requireIface] 를 통과하는 것만(이후 검증 명령에 삽입되므로).
      */
     fun pickTether(ifaces: List<Iface>): String? =
         ifaces.asSequence()
             .filter {
-                it.up && isTetherName(it.name) &&
+                it.up && it.carrier && isTetherName(it.name) &&
                     runCatching { NetworkPreferenceCommands.requireIface(it.name) }.isSuccess
             }
             .map { it.name }
@@ -45,7 +50,8 @@ object TetherDetect {
      * 원인. root 셸의 `ip -o link show` 는 모든 IF 를 보여주므로 이 파서로 대체한다.
      *
      * 형식(예): `23: ncm0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 ... state UP ...`.
-     * `<플래그>` 에 `UP`(admin up)이 있으면 up=true. 이름은 `<idx>: <name>:` 에서 취하고 `@vlan` 접미는 제거.
+     * `<플래그>`의 `UP`은 admin 상태, `LOWER_UP`은 실제 carrier로 분리한다. 이름은 `<idx>: <name>:`에서
+     * 취하고 `@vlan` 접미는 제거한다. admin-UP만인 gadget IF는 PC 연결로 오인하지 않는다.
      */
     fun parseIpLink(output: String): List<Iface> {
         val re = Regex("""^\d+:\s+([^:@\s]+)(?:@\S+)?:\s+<([^>]*)>""")
@@ -55,7 +61,11 @@ object TetherDetect {
                 val m = re.find(line) ?: return@mapNotNull null
                 val name = m.groupValues[1]
                 val flags = m.groupValues[2].split(',').map { it.trim() }.toSet()
-                Iface(name = name, up = "UP" in flags)
+                Iface(
+                    name = name,
+                    up = "UP" in flags,
+                    carrier = "LOWER_UP" in flags,
+                )
             }
             .toList()
     }

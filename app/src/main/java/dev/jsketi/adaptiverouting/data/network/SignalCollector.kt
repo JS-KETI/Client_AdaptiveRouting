@@ -14,6 +14,7 @@ import android.telephony.SignalStrength
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import dev.jsketi.adaptiverouting.domain.model.NetworkPath
 import dev.jsketi.adaptiverouting.domain.model.RadioSample
@@ -79,7 +80,8 @@ class SignalCollector(
     val latestCellSummary: StateFlow<CellSignal?> = _latestCellSummary.asStateFlow()
 
     private var pollScope: CoroutineScope? = null
-    private var telephonyCallback: TelephonyCallback? = null
+    // API 30에서 TelephonyCallback 타입을 필드 시그니처로 해석하지 않도록 Any로 보관한다.
+    private var telephonyCallback: Any? = null
 
     fun start() {
         check(pollScope == null) { "SignalCollector already started; call stop() first" }
@@ -163,6 +165,13 @@ class SignalCollector(
      * 권한 없으면 값이 비거나 n/a 로 나올 수 있다 — 어떤 경우에도 crash 금지.
      */
     private fun registerTelephonyCallback() {
+        // TelephonyCallback은 API 31부터 제공된다. API 30에서는 3초 폴링만 사용한다.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        registerTelephonyCallbackApi31()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun registerTelephonyCallbackApi31() {
         val tm = telephonyManager ?: return
         try {
             val cb = SignalStrengthsCallback()
@@ -175,14 +184,21 @@ class SignalCollector(
     }
 
     private fun unregisterTelephonyCallback() {
-        val tm = telephonyManager ?: return
-        telephonyCallback?.let { cb ->
-            runCatching { tm.unregisterTelephonyCallback(cb) }
-        }
+        val callback = telephonyCallback
         telephonyCallback = null
+        if (callback == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        unregisterTelephonyCallbackApi31(callback)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun unregisterTelephonyCallbackApi31(callback: Any) {
+        val tm = telephonyManager ?: return
+        val cb = callback as? TelephonyCallback ?: return
+        runCatching { tm.unregisterTelephonyCallback(cb) }
     }
 
     /** push 콜백 — 셀 핸들이 있을 때만 방출(비활성 경로 추세는 폴이 겸함). */
+    @RequiresApi(Build.VERSION_CODES.S)
     private inner class SignalStrengthsCallback :
         TelephonyCallback(),
         TelephonyCallback.SignalStrengthsListener {

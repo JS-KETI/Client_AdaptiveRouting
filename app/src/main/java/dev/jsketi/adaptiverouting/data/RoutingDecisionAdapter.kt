@@ -43,7 +43,7 @@ import kotlinx.coroutines.launch
  * 순차 읽기 best-effort). onSwitched·setMode 등 Estimator 접근은 estimatorOnSwitched 콜백이 자체 confined 로 넘긴다.
  *
  * ## Phase 3: 실전환 배선
- * [switchExecutor] 에 [RouteSwitchExecutor.invoke] 를 주입하면 실전환된다(설정 토글 OFF 면 dry-run 가상 성공).
+ * [switchExecutor] 에 [NetworkPreferenceSwitchExecutor.invoke] 를 주입하면 실전환된다(토글 OFF면 dry-run).
  * 주입 없으면 기본값(가상 성공)으로 Phase 2 동작 유지.
  *
  * @param quality        경로별 품질 StateFlow(Estimator 출력).
@@ -52,7 +52,7 @@ import kotlinx.coroutines.launch
  * @param osDefaultPath  OS 기본 경로 StateFlow(로깅 참고).
  * @param estimatorOnSwitched 전환 후 억제창 동기화 콜백(QualityEstimatorAdapter.onSwitched).
  * @param config         FSM 파라미터(§6.4·§B10.1).
- * @param switchExecutor 전환 실행 콜백(기본=가상 성공, Phase 3 RouteSwitchExecutor).
+ * @param switchExecutor 전환 실행 콜백(기본=가상 성공, 실기기에서는 NetworkPreferenceSwitchExecutor).
  */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class RoutingDecisionAdapter(

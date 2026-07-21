@@ -29,10 +29,10 @@ import java.io.Writer
  * ## 라이브러리 미사용 근거 (지침 §제약)
  * libsu 등 외부 라이브러리를 쓰지 않고 [Process] 를 직접 관리한다 — 의존성 최소화. libsu 가 제공하는
  * 편의(세션 풀·콜백)는 본 앱의 단순 직렬 사용 패턴(전환·reconcile 명령만)에 과하고, 셸 문자열은
- * [RouteCommands] 화이트리스트로 이미 통제되므로 직접 관리가 위험도 대비 이득이 크다.
+ * 실행부 명령 생성기의 화이트리스트로 이미 통제되므로 직접 관리가 위험도 대비 이득이 크다.
  *
  * ## I/O 스레드 (지침 §3)
- * exec 는 blocking read/write 를 [Dispatchers.IO] 로 감싼다 — 호출부(RouteSwitcher)가 IO 디스패처에서
+ * exec 는 blocking read/write 를 [Dispatchers.IO] 로 감싼다 — 호출부가 IO 디스패처에서
  * 도는 것과 별개로, 셸 I/O 자체를 FSM confined 스레드에 절대 얹지 않는다.
  *
  * @param suCommand su 실행 명령(테스트·기기 편차 대비 주입 가능, 기본 "su").

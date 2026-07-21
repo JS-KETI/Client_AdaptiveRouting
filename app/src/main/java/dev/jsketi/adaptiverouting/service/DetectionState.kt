@@ -79,9 +79,9 @@ object DetectionState {
     /** 실전환(root) 활성 토글(지침 §3, 기본 OFF=dry-run). UI 스위치로 제어. */
     val realSwitchEnabled: StateFlow<Boolean> = _realSwitchEnabled.asStateFlow()
 
-    private val _conntrackAvailable = MutableStateFlow(true)
-    /** conntrack 바이너리 존재(§7.7·F11). false → flush 생략 모드(UI 진단 표시). */
-    val conntrackAvailable: StateFlow<Boolean> = _conntrackAvailable.asStateFlow()
+    private val _preferenceControlAvailable = MutableStateFlow(false)
+    /** 현 빌드/OEM에서 `cmd wifi set/reset-connected-score` surface를 사용할 수 있는지. */
+    val preferenceControlAvailable: StateFlow<Boolean> = _preferenceControlAvailable.asStateFlow()
 
     // ── 진단 로깅 (지침: 진단 로거 verbose 토글 + 로그 사용량 표시) ──
 
@@ -109,7 +109,7 @@ object DetectionState {
     fun updateReapplyCount(v: Int) { _reapplyCount.value = v }
     fun updateReapplyStorm(v: Boolean) { _reapplyStorm.value = v }
     fun updateRealSwitchEnabled(v: Boolean) { _realSwitchEnabled.value = v }
-    fun updateConntrackAvailable(v: Boolean) { _conntrackAvailable.value = v }
+    fun updatePreferenceControlAvailable(v: Boolean) { _preferenceControlAvailable.value = v }
     fun updateDiagVerbose(v: Boolean) { _diagVerbose.value = v }
     fun updateDiagLogBytes(v: Long) { _diagLogBytes.value = v }
 
@@ -127,6 +127,6 @@ object DetectionState {
         _appliedPath.value = null
         _reapplyCount.value = 0
         _reapplyStorm.value = false
-        _conntrackAvailable.value = true
+        _preferenceControlAvailable.value = false
     }
 }

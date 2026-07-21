@@ -20,7 +20,7 @@ interface RootShell {
      * 명령 1개 실행(직렬 큐, §7.7). sentinel 로 출력 경계·종료코드를 파싱한다.
      * 타임아웃 초과 시 세션을 재생성하고 [ShellResult.timedOut]=true 로 반환한다.
      *
-     * @param cmd 실행할 셸 명령(호출부가 [RouteCommands] 로 생성·검증한 것만).
+     * @param cmd 실행할 셸 명령(호출부의 고정 템플릿·화이트리스트를 통과한 것만).
      * @param timeoutMs 명령별 타임아웃(§7.7 기본 2s).
      * @return 표준출력·종료코드·타임아웃 여부.
      */

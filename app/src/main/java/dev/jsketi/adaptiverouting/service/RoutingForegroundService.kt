@@ -13,8 +13,8 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import dev.jsketi.adaptiverouting.MainActivity
 import dev.jsketi.adaptiverouting.R
+import dev.jsketi.adaptiverouting.data.NetworkPreferenceSwitchExecutor
 import dev.jsketi.adaptiverouting.data.QualityEstimatorAdapter
-import dev.jsketi.adaptiverouting.data.RouteSwitchExecutor
 import dev.jsketi.adaptiverouting.data.RoutingDecisionAdapter
 import dev.jsketi.adaptiverouting.data.log.DiagCategory
 import dev.jsketi.adaptiverouting.data.log.DiagFields
@@ -26,16 +26,17 @@ import dev.jsketi.adaptiverouting.data.network.CellSignal
 import dev.jsketi.adaptiverouting.data.network.NetworkWarmKeeper
 import dev.jsketi.adaptiverouting.data.network.SignalCollector
 import dev.jsketi.adaptiverouting.data.probe.PathProber
-import dev.jsketi.adaptiverouting.data.root.BinaryCheck
-import dev.jsketi.adaptiverouting.data.root.LinkInfo
-import dev.jsketi.adaptiverouting.data.root.RootRouteSwitcher
-import dev.jsketi.adaptiverouting.data.root.RouteCommands
+import dev.jsketi.adaptiverouting.data.preference.NetworkPreferenceCommands
+import dev.jsketi.adaptiverouting.data.preference.PreferenceCapabilities
+import dev.jsketi.adaptiverouting.data.preference.PreferenceSwitchEvent
+import dev.jsketi.adaptiverouting.data.preference.RootNetworkPreferenceSwitcher
 import dev.jsketi.adaptiverouting.data.root.SuRootShell
-import dev.jsketi.adaptiverouting.data.root.SwitchEvent
 import dev.jsketi.adaptiverouting.data.tether.TetherController
+import dev.jsketi.adaptiverouting.data.tether.TetherDetect
 import dev.jsketi.adaptiverouting.domain.model.NetworkPath
 import dev.jsketi.adaptiverouting.domain.model.PathQuality
 import dev.jsketi.adaptiverouting.domain.model.SignalKind
+import dev.jsketi.adaptiverouting.domain.usecase.FsmConfig
 import dev.jsketi.adaptiverouting.domain.usecase.Mode
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -49,15 +50,15 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 /**
- * 산출물 A §9 — Foreground Service (connectedDevice + dataSync).
+ * 전환 실행부와 감지 파이프라인을 소유하는 Foreground Service.
  *
- * ## 시작 시퀀스 (§9)
- * RootShell 확보 → 바이너리 점검 → (실전환 토글 ON 이면) setup+reconcile → WarmKeeper → Collector → Prober →
- * Adapter(Estimator) → FSM(DecisionAdapter) → 1s reconcile 워치독. root 실패 시 **모니터 전용 모드**(F6):
+ * ## 시작 시퀀스
+ * RootShell 확보 → `cmd wifi` surface 점검·stale override 원복 → WarmKeeper → Collector → Prober →
+ * Adapter(Estimator) → FSM(DecisionAdapter) → 기본망 선호 reconcile 워치독. root 실패 시 **모니터 전용 모드**:
  * 감지·판정·로깅은 지속하고 전환만 불가하며 UI 배너를 띄운다.
  *
- * ## 종료 시퀀스 (§9)
- * FSM 정지 → teardown()(규칙 원복, 설정 "종료 시 규칙 유지" 기본 off=원복, fail-open §1) → 나머지 역순.
+ * ## 종료 시퀀스
+ * FSM 정지 → WiFi scorer reset·구형 S1 규칙 청소 → 나머지 역순.
  *
  * 감지·전환 산출물은 [DetectionState](companion StateFlow)로 UI 에 공유한다(방식 선택 근거는 DetectionState 주석).
  */
@@ -77,16 +78,13 @@ class RoutingForegroundService : Service() {
     // 감지 시작/중지와 독립(LIFECYCLE·ERROR 는 서비스 생성 시점부터 기록). 실전환 셸 래핑·SAMPLE 펌프에 사용.
     private var diag: DiagLogger? = null
 
-    // Phase 3: root 전환 컴포넌트.
+    // OS 기본망 선호 전환 컴포넌트.
     private var rootShell: SuRootShell? = null
-    private var switcher: RootRouteSwitcher? = null
-    // Phase 4: 테더(PC) 감시. reconcile 이 tetherIface 를 받아 NAT 스캐폴드를 설치/제거(§7.3·§8).
+    private var switcher: RootNetworkPreferenceSwitcher? = null
+    // 테더(PC) 감시. 새 실행부는 iface를 netd pref 21000 upstream 검증에만 사용한다.
     private var tetherController: TetherController? = null
-    // 바이너리 점검 결과 홀더(§7.7·F11). 비동기 점검 완료 전까지 보수적 기본값(전부 존재)을 쓴다.
-    // @Volatile: IO 코루틴이 쓰고 switcher(IO)가 읽는다 — 단일 참조 교체라 volatile 로 충분.
-    // 비동기 점검 완료 전 보수적 기본값(전부 존재 가정 — 확장 탐색이 늦게 끝나도 전환이 정리 단계를 건너뛰지 않게).
-    @Volatile private var binaryHolder: BinaryCheck =
-        BinaryCheck(ip = true, iptables = true, sysctl = true, conntrackInvocation = "conntrack", ssInvocation = "ss")
+    @Volatile private var capabilityHolder =
+        PreferenceCapabilities(wifiScoreControl = false, ipRuleInspection = false)
 
     private var started = false
 
@@ -127,6 +125,11 @@ class RoutingForegroundService : Service() {
                 applyVerboseFromIntent(intent)
                 return START_STICKY
             }
+            ACTION_FAILSAFE_RESTORE -> {
+                startAsForeground(failsafeOnly = true)
+                restoreFailsafeAndStop(startId)
+                return START_NOT_STICKY
+            }
             else -> {
                 startAsForeground()
                 startDetection()
@@ -135,10 +138,7 @@ class RoutingForegroundService : Service() {
         return START_STICKY
     }
 
-    /**
-     * UI 실전환(root) 토글 반영(지침 §3). ON 전환 시 setup+reconcile 을 즉시 수행한다(아직 안 됐으면).
-     * OFF 전환 시 teardown 으로 규칙을 원복(dry-run 복귀). 서비스 미기동/ root 미확보 시 무시.
-     */
+    /** UI 실전환 토글. OFF는 즉시 WiFi score override를 reset해 Android 기본 선택으로 복귀한다. */
     private fun applyRealSwitchFromIntent(intent: Intent) {
         val enabled = intent.getBooleanExtra(EXTRA_REAL_SWITCH, false)
         DetectionState.updateRealSwitchEnabled(enabled)
@@ -152,11 +152,9 @@ class RoutingForegroundService : Service() {
         if (sw == null) return
         serviceScope?.launch(Dispatchers.IO) {
             if (enabled && shell?.available?.value == true) {
-                sw.setup()
                 sw.reconcile()
             } else if (!enabled) {
-                // 실전환 해제 → 규칙 원복(fail-open, stock 복귀).
-                sw.teardown()
+                sw.restoreDefault()
             }
         }
     }
@@ -170,11 +168,11 @@ class RoutingForegroundService : Service() {
         Log.i(TAG, "SET_VERBOSE → $v")
     }
 
-    /** UI 원복 버튼(§7.2 teardown·§11). 규칙 전체 해제 → 폴스루 stock 복귀. */
+    /** UI 원복 버튼. WiFi 점수와 구형 S1 잔존물을 정리해 stock 기본망/테더링으로 복귀한다. */
     private fun applyTeardownFromUi() {
         val sw = switcher ?: return
-        Log.i(TAG, "TEARDOWN (UI 원복 버튼)")
-        serviceScope?.launch(Dispatchers.IO) { sw.teardown() }
+        Log.i(TAG, "RESTORE_DEFAULT (UI 원복 버튼)")
+        serviceScope?.launch(Dispatchers.IO) { sw.restoreDefault() }
     }
 
     /** UI AUTO/MANUAL 토글 → FSM 모드 반영(§6.1). 서비스 미기동 시 무시. */
@@ -219,12 +217,10 @@ class RoutingForegroundService : Service() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         serviceScope = scope
 
-        // ── 1) RootShell 확보(§9·§7.7) ── su 세션은 첫 명령(command -v) 시 생성 시도. 바이너리 점검은
-        //    메인스레드 ANR 회피를 위해 아래 IO 코루틴에서 비동기 수행하고, 그 사이 보수적 기본값(전부 존재 가정)을
-        //    switcher 에 공급한다. 점검 완료 시 binaryHolder 갱신 → switcher 가 실행 시점에 최신값을 읽는다.
+        // ── 1) RootShell 확보 ── 점수 명령 surface 점검과 startup 원복은 IO 코루틴에서 수행한다.
         val suShell = SuRootShell()
         rootShell = suShell
-        // 진단: 모든 셸 명령(setup/apply/reconcile/teardown·바이너리 점검)을 SHELL 카테고리로 로깅하도록 데코레이터로 감싼다.
+        // 모든 셸 명령(prepare/apply/verify/reconcile/restore)을 SHELL 카테고리로 기록한다.
         // SuRootShell 자체는 미수정(침습 최소, 지침 §2). available/close 는 위임. verbose 는 DetectionState 토글 조회.
         val shell = diag?.let { LoggingRootShell(suShell, it, verbose = { DetectionState.diagVerbose.value }) } ?: suShell
 
@@ -233,41 +229,33 @@ class RoutingForegroundService : Service() {
         val prb = PathProber(warm.wifiNetwork, warm.cellularNetwork).also { it.start() }
         val adp = QualityEstimatorAdapter(coll.samples, prb.results).also { it.start() }
 
-        // ── 1.5) TetherController(§8, Phase 4) ── 테더(PC) iface 감시.
-        //   테더 IF 감지는 **root 셸 `ip -o link show` 우선**(자바 NetworkInterface 는 Android 11+ 에서 테더
-        //   IF(ncm0 등)를 못 봄 — 실기기 버그 원인). PC IP 는 `ip neigh` 로 best-effort.
+        // ── 1.5) 테더 iface 감시 ── netd pref 21000 upstream 검증과 구형 규칙 마이그레이션 청소에만 쓴다.
         val tc = TetherController(
             ipLinkProvider = {
                 if (!shell.available.value) null
-                else runCatching { shell.exec(RouteCommands.linkShow()).stdout }.getOrNull()
-            },
-            pcIpResolver = { t ->
-                if (!shell.available.value) null
-                else runCatching {
-                    dev.jsketi.adaptiverouting.data.tether.TetherDetect.parseNeighIpv4(
-                        shell.exec(RouteCommands.neighShow(t)).stdout,
-                    )
-                }.getOrNull()
+                else runCatching { shell.exec(NetworkPreferenceCommands.linkShow()).stdout }.getOrNull()
             },
         ).also { it.start() }
         tetherController = tc
 
-        // ── 2) Switcher(root, §7) ── LinkProperties→LinkInfo·핸들·probeOnce·바이너리·테더 주입. 이벤트는 DetectionState 로.
-        val sw = RootRouteSwitcher(
+        // ── 2) 기본망 선호 실행부 ── route/NAT를 만들지 않고 OS 기본망 + netd 테더 upstream을 검증한다.
+        val sw = RootNetworkPreferenceSwitcher(
             shell = shell,
-            linkInfoFor = { path -> LinkInfo.from(warm.linkPropsFor(path)) },
+            targetIface = { path -> warm.linkPropsFor(path)?.interfaceName },
             handlePresent = { path -> warm.networkFor(path) != null },
-            probeOnce = { path -> prb.probeOnce(path) },
-            probeUnbound = { path -> prb.probeUnbound(path) },   // §7.4-5c VERIFY(c) 비바인딩.
-            binaries = { binaryHolder },                         // 비동기 점검 완료 시점의 최신값을 읽음.
-            tetherIfaceFor = { tc.tetherIface.value },           // §7.3·§8 Phase 4 — NAT 스캐폴드 대상.
-            pcIpFor = { tc.pcIp.value },                         // §7.4-5b VERIFY(b) best-effort.
-            onEvent = { ev -> onSwitchEvent(ev) },
+            boundProbeOk = { path -> prb.probeOnce(path).let { !it.timeout && it.rttMs != null } },
+            unboundProbeOk = { path -> prb.probeUnbound(path).let { !it.timeout && it.rttMs != null } },
+            osDefaultPath = { warm.osDefaultPath.value },
+            tetherIface = { tc.tetherIface.value },
+            wifiSessionId = { warm.wifiNetwork.value?.networkHandle },
+            capabilities = { capabilityHolder },
+            leaseFile = File(filesDir, "wifi_score_failsafe.lease"),
+            onEvent = ::onPreferenceSwitchEvent,
         )
         switcher = sw
 
-        // ── 3) FSM 실전환 배선(§7.4·§9, 지침 §3) ── executor 는 설정 토글 OFF 면 dry-run 가상 성공.
-        val executor = RouteSwitchExecutor(
+        // ── 3) FSM 배선 ── apply/verify 동안 FSM 전용 스레드만 대기하고 Estimator·프로브는 계속 돈다.
+        val executor = NetworkPreferenceSwitchExecutor(
             switcher = sw,
             realSwitchEnabled = { DetectionState.realSwitchEnabled.value },
         )
@@ -277,6 +265,18 @@ class RoutingForegroundService : Service() {
             timeoutStreaks = { adp.timeoutStreaks() },
             osDefaultPath = warm.osDefaultPath,
             estimatorOnSwitched = { ts -> adp.onSwitched(ts) },
+            // 전파 자체가 10~20초이므로 복귀·재시도·재전환은 기존 S1보다 보수적으로 운용한다.
+            // 짧은 τ 예측 코어는 변경하지 않고 L2 dwell만 줄여 정상상태 우위 전환을 일찍 시작한다.
+            config = FsmConfig(
+                wifiReturnDebounceMs = 5_000L,
+                wifiReturnSustainMs = 15_000L,
+                fleeHoldoffMs = 60_000L,
+                fastReturnSustainMs = 10_000L,
+                switchSuppressMs = 15_000L,
+                dwellMs = 2_000L,
+                backoffMs = listOf(5_000L, 10_000L, 20_000L),
+                lockoutMs = 60_000L,
+            ),
             switchExecutor = { decision -> executor.invoke(decision) },
             // 진단 DECISION 훅(지침 §2): 새 결정/전이 이벤트를 파일 로거로. 기존 링버퍼(StateFlow)는 그대로 유지·추가만.
             onDecisionEvent = { e ->
@@ -300,7 +300,7 @@ class RoutingForegroundService : Service() {
         scope.launch { coll.latestCellSummary.collect { DetectionState.updateCellSignalRaw(it) } }
         scope.launch { dec.state.collect { DetectionState.updateFsmState(it) } }
         scope.launch { dec.log.collect { DetectionState.updateDecisionLog(it) } }
-        // Phase 3 상태 펌프.
+        // 실행부 상태 펌프.
         scope.launch { shell.available.collect { DetectionState.updateRootAvailable(it) } }
         scope.launch { sw.applied.collect { DetectionState.updateAppliedPath(it) } }
         scope.launch { sw.reapplyCount.collect { DetectionState.updateReapplyCount(it) } }
@@ -330,23 +330,18 @@ class RoutingForegroundService : Service() {
         }
         diag?.log(DiagCategory.LIFECYCLE, DiagLevel.INFO, listOf("event" to "startDetection"))
 
-        // ── 4) 바이너리 점검(비동기·IO, ANR 회피) + 토글 ON 이면 setup+reconcile(§9) → 1s 워치독(§7.6) ──
+        // ── 4) surface 점검 + 무조건 startup 원복/구형 S1 청소 + 선호 lease 워치독 ──
         scope.launch(Dispatchers.IO) {
-            val binaries = checkBinaries(shell)
-            binaryHolder = binaries
-            DetectionState.updateConntrackAvailable(binaries.conntrack)
-            Log.i(TAG, "바이너리 점검 — ip=${binaries.ip} iptables=${binaries.iptables} sysctl=${binaries.sysctl} " +
-                "conntrack=${binaries.conntrackInvocation ?: "부재"} ss=${binaries.ssInvocation ?: "부재(F11)"}")
-
-            if (DetectionState.realSwitchEnabled.value && shell.available.value) {
-                sw.setup()
-                sw.reconcile()
-            }
-            // ── 5) 1s reconcile 워치독(§7.6) ── 실전환 활성 && root 있을 때만 재적용. 핸들/링크 변화는 reconcile 내부 흡수.
+            val caps = checkPreferenceCapabilities(shell)
+            capabilityHolder = caps
+            DetectionState.updatePreferenceControlAvailable(caps.wifiScoreControl)
+            Log.i(TAG, "기본망 surface — wifiScore=${caps.wifiScoreControl} ipRule=${caps.ipRuleInspection}")
+            // 프로세스 재시작·업그레이드 때 실전환 토글과 무관하게 fail-open 상태부터 확립한다.
+            sw.prepare()
             reconcileWatchdog(sw, shell)
         }
 
-        Log.i(TAG, "감지+판정+전환 계층 기동 완료 (RootShell→WarmKeeper→…→Switcher→FSM→워치독)")
+        Log.i(TAG, "감지+판정+기본망 선호 계층 기동 완료")
     }
 
     /**
@@ -354,7 +349,10 @@ class RoutingForegroundService : Service() {
      * 여기서는 주기 tick 을 담당하고, WarmKeeper 핸들/LinkProperties 변화 흡수는 reconcile() 내부가 처리한다
      * (LinkProperties diff → DesiredState 갱신). 실전환 비활성/ root 없으면 no-op 루프(부하 최소).
      */
-    private suspend fun reconcileWatchdog(sw: RootRouteSwitcher, shell: dev.jsketi.adaptiverouting.data.root.RootShell) {
+    private suspend fun reconcileWatchdog(
+        sw: RootNetworkPreferenceSwitcher,
+        shell: dev.jsketi.adaptiverouting.data.root.RootShell,
+    ) {
         while (kotlinx.coroutines.currentCoroutineContext().isActive) {
             if (DetectionState.realSwitchEnabled.value && shell.available.value) {
                 runCatching { sw.reconcile() }
@@ -364,16 +362,15 @@ class RoutingForegroundService : Service() {
         }
     }
 
-    /** Switcher 이벤트(§10) → DetectionState/로그 반영. storm 은 UI 경고 플래그로. */
-    private fun onSwitchEvent(ev: SwitchEvent) {
+    /** 기본망 전환 이벤트 → DetectionState/JSONL. */
+    private fun onPreferenceSwitchEvent(ev: PreferenceSwitchEvent) {
         when (ev) {
-            is SwitchEvent.ReapplyStorm -> DetectionState.updateReapplyStorm(true)
-            is SwitchEvent.Reapplied -> if (!ev.storm) DetectionState.updateReapplyStorm(false)
+            is PreferenceSwitchEvent.ReapplyStorm -> DetectionState.updateReapplyStorm(true)
+            is PreferenceSwitchEvent.Reapplied -> if (!ev.storm) DetectionState.updateReapplyStorm(false)
             else -> {}
         }
-        // 진단 SWITCH 로깅(지침 §2). onEvent 는 IO 스레드에서 오지만 DiagLogger 가 큐잉하므로 안전.
         diag?.log(DiagCategory.SWITCH, DiagFields.switchLevel(ev), DiagFields.switch(ev))
-        Log.i(TAG, "SwitchEvent: $ev")
+        Log.i(TAG, "PreferenceSwitchEvent: $ev")
     }
 
     /**
@@ -412,28 +409,46 @@ class RoutingForegroundService : Service() {
         )
     }
 
-    /**
-     * 시작 시 1회 바이너리 점검·확장 탐색(§7.7·F11). su 없으면 첫 exec 가 sessionError → 전부 false/null(F6).
-     * conntrack 대체 경로(vendor/xbin/Magisk)·busybox·ss fallback 탐색은 [BinaryResolver] 가 담당(순수 로직 위임).
-     */
-    private suspend fun checkBinaries(shell: dev.jsketi.adaptiverouting.data.root.RootShell): BinaryCheck =
+    /** `cmd wifi` score surface와 `ip rule` 검증 surface를 시작 시 1회 확인한다. */
+    private suspend fun checkPreferenceCapabilities(
+        shell: dev.jsketi.adaptiverouting.data.root.RootShell,
+    ): PreferenceCapabilities =
         withContext(Dispatchers.IO) {
             dev.jsketi.adaptiverouting.data.root.BinaryResolver.resolve(shell)
         }
 
-    /** 감지+판정+전환 계층 정리 — 기동 역순 (MoQ stop() 정리 패턴). 종료 시 teardown(규칙 원복, §9). */
+    /** 부팅 리시버가 호출하는 최소 원복 경로. 감지 계층을 띄우지 않고 score와 구형 규칙만 정리한다. */
+    private fun restoreFailsafeAndStop(startId: Int) {
+        if (serviceScope != null) return
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        serviceScope = scope
+        scope.launch {
+            val su = SuRootShell()
+            val shell = diag?.let { LoggingRootShell(su, it, verbose = { DetectionState.diagVerbose.value }) } ?: su
+            runCatching {
+                shell.exec(NetworkPreferenceCommands.restoreDefault())
+                val links = shell.exec(NetworkPreferenceCommands.linkShow()).stdout
+                val tether = TetherDetect.pickTether(TetherDetect.parseIpLink(links))
+                NetworkPreferenceCommands.legacyCleanup(tether).forEach { shell.exec(it) }
+                File(filesDir, "wifi_score_failsafe.lease").delete()
+            }.onFailure { Log.w(TAG, "부팅 failsafe 원복 실패: ${it.message}") }
+            su.close()
+            serviceScope = null
+            stopSelf(startId)
+        }
+    }
+
+    /** 감지+판정 계층 정리. 정상 종료는 항상 Android 기본망 선택으로 복귀한다. */
     private fun stopDetection() {
         if (!started) return
         started = false
-        // 종료 시퀀스(§9): FSM 정지 후 teardown(규칙 원복, 기본 off=원복 fail-open §1).
         decisionAdapter?.stop(); decisionAdapter = null
-        // teardown 은 스코프 취소 전에 동기 실행(규칙을 확실히 원복). "종료 시 규칙 유지" 설정은 후속(기본 원복).
         switcher?.let { sw ->
-            runCatching { runBlocking(Dispatchers.IO) { sw.teardown() } }
-                .onFailure { Log.w(TAG, "teardown 실패(무시): ${it.message}") }
+            runCatching { runBlocking(Dispatchers.IO) { sw.restoreDefault() } }
+                .onFailure { Log.w(TAG, "기본망 원복 실패(lease failsafe 대기): ${it.message}") }
         }
         switcher = null
-        tetherController?.stop(); tetherController = null   // Phase 4 테더 감시 정지(teardown 이 스캐폴드는 이미 원복)
+        tetherController?.stop(); tetherController = null
         serviceScope?.cancel()
         serviceScope = null
         // 역순: Adapter → Prober → Collector → WarmKeeper → RootShell
@@ -443,17 +458,23 @@ class RoutingForegroundService : Service() {
         warmKeeper?.stop(); warmKeeper = null
         rootShell?.close(); rootShell = null
         DetectionState.reset()
-        Log.i(TAG, "감지+판정+전환 계층 정리 완료 (FSM정지→teardown→역순)")
+        Log.i(TAG, "감지+판정+기본망 선호 계층 정리 완료")
     }
 
-    private fun startAsForeground() {
+    private fun startAsForeground(failsafeOnly: Boolean = false) {
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            // BOOT_COMPLETED에서는 dataSync FGS 시작 제한을 피하고, 네트워크 설정 작업에 맞는 connectedDevice만 사용.
+            val types = if (failsafeOnly) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            }
             startForeground(
                 NOTIFICATION_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                types,
             )
         } else {
             startForeground(NOTIFICATION_ID, notification)
@@ -499,6 +520,7 @@ class RoutingForegroundService : Service() {
         const val ACTION_SET_REAL_SWITCH = "dev.jsketi.adaptiverouting.action.SET_REAL_SWITCH"
         const val ACTION_TEARDOWN = "dev.jsketi.adaptiverouting.action.TEARDOWN"
         const val ACTION_SET_VERBOSE = "dev.jsketi.adaptiverouting.action.SET_VERBOSE"
+        const val ACTION_FAILSAFE_RESTORE = "dev.jsketi.adaptiverouting.action.FAILSAFE_RESTORE"
         private const val EXTRA_MANUAL_PATH = "manual_path"      // null=AUTO, "WIFI"/"CELLULAR"=MANUAL
         private const val EXTRA_AUTO_FAILOVER = "auto_failover"
         private const val EXTRA_REAL_SWITCH = "real_switch"      // 실전환(root) 활성 여부(지침 §3)
@@ -533,7 +555,7 @@ class RoutingForegroundService : Service() {
             context.startService(intent)
         }
 
-        /** 실전환(root) 활성 토글 인텐트(지침 §3, 기본 OFF). ON 시 setup+reconcile, OFF 시 teardown. */
+        /** 실전환(root) 활성 토글. OFF 시 WiFi score override를 즉시 reset한다. */
         fun setRealSwitch(context: Context, enabled: Boolean) {
             val intent = Intent(context, RoutingForegroundService::class.java).apply {
                 action = ACTION_SET_REAL_SWITCH
@@ -542,7 +564,7 @@ class RoutingForegroundService : Service() {
             context.startService(intent)
         }
 
-        /** 원복(전체 규칙 해제) 인텐트(§7.2 teardown·§11 원복 버튼). */
+        /** 원복 인텐트. Android 기본 scorer 복구 + 구형 S1 규칙 청소. */
         fun requestTeardown(context: Context) {
             val intent = Intent(context, RoutingForegroundService::class.java).apply {
                 action = ACTION_TEARDOWN
@@ -557,6 +579,14 @@ class RoutingForegroundService : Service() {
                 putExtra(EXTRA_VERBOSE, enabled)
             }
             context.startService(intent)
+        }
+
+        /** 부팅 시 stale score override/구형 규칙을 fail-open 상태로 되돌리는 짧은 foreground 작업. */
+        fun restoreDefaultAfterBoot(context: Context) {
+            val intent = Intent(context, RoutingForegroundService::class.java).apply {
+                action = ACTION_FAILSAFE_RESTORE
+            }
+            context.startForegroundService(intent)
         }
     }
 }

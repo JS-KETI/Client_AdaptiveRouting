@@ -33,13 +33,13 @@
             </intent-filter>
         </activity>
 
-        <!-- 산출물 A §9: Foreground Service (connectedDevice + dataSync), START_STICKY -->
+        <!-- 상시 감지에는 connectedDevice + dataSync, 부팅 원복에는 connectedDevice만 사용한다. -->
         <service
             android:name=".service.RoutingForegroundService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|dataSync" />
 
-        <!-- 산출물 A §9: 부팅 완료 자동 시작. Phase 0에서는 선언만, 로직 TODO -->
+        <!-- 부팅 완료 시 stale WiFi score override와 구형 S1 규칙을 fail-open 상태로 원복한다. -->
         <receiver
             android:name=".service.BootCompletedReceiver"
             android:enabled="true"

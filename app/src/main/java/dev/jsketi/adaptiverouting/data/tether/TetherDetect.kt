@@ -1,6 +1,6 @@
 package dev.jsketi.adaptiverouting.data.tether
 
-import dev.jsketi.adaptiverouting.data.root.RouteCommands
+import dev.jsketi.adaptiverouting.data.preference.NetworkPreferenceCommands
 
 /**
  * 테더(PC) 인터페이스·PC IP 판정 — **순수 함수** (산출물 A §8·§7.4-5b, Phase 4).
@@ -26,11 +26,14 @@ object TetherDetect {
 
     /**
      * UP 인 테더 iface 중 이름 오름차순 첫 번째를 택한다(§8). 없으면 null.
-     * 이름은 [RouteCommands.Guard.isIface] 를 통과하는 것만(주입 가드 — 이후 셸 명령에 삽입되므로).
+     * 이름은 [NetworkPreferenceCommands.requireIface] 를 통과하는 것만(이후 검증 명령에 삽입되므로).
      */
     fun pickTether(ifaces: List<Iface>): String? =
         ifaces.asSequence()
-            .filter { it.up && isTetherName(it.name) && RouteCommands.Guard.isIface(it.name) }
+            .filter {
+                it.up && isTetherName(it.name) &&
+                    runCatching { NetworkPreferenceCommands.requireIface(it.name) }.isSuccess
+            }
             .map { it.name }
             .minOrNull()
 
@@ -59,7 +62,7 @@ object TetherDetect {
 
     /**
      * `ip neigh show dev <t>` 출력에서 첫 IPv4 이웃(PC IP) 추출(§7.4-5b, best-effort).
-     * 예: `192.168.42.129 lladdr 00:11:.. REACHABLE`. 첫 토큰이 IPv4([RouteCommands.Guard.isIpv4])면 그것.
+     * 예: `192.168.42.129 lladdr 00:11:.. REACHABLE`.
      * FAILED/INCOMPLETE 상태 줄은 IP 는 있으나 도달불가 — 우선순위 낮추되, 여기서는 첫 유효 IPv4 를
      * best-effort 로 반환한다(호출부가 VERIFY(b) 실패 시 롤백하므로 과오탐은 안전측). 없으면 null.
      */
@@ -68,7 +71,15 @@ object TetherDetect {
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.contains("FAILED") && !it.contains("INCOMPLETE") }
             .mapNotNull { line ->
-                line.split(Regex("\\s+")).firstOrNull()?.takeIf { RouteCommands.Guard.isIpv4(it) }
+                line.split(Regex("\\s+")).firstOrNull()?.takeIf(::isIpv4)
             }
             .firstOrNull()
+
+    private fun isIpv4(value: String): Boolean {
+        val parts = value.split('.')
+        return parts.size == 4 && parts.all { part ->
+            part.isNotEmpty() && part.length <= 3 && part.all(Char::isDigit) &&
+                (part.toIntOrNull() ?: -1) in 0..255
+        }
+    }
 }

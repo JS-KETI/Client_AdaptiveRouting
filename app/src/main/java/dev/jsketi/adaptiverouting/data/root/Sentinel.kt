@@ -22,7 +22,7 @@ object Sentinel {
      * `$?` 는 **원명령의 종료코드**를 잡아야 하므로 세미콜론(`;`)으로 잇는다(`&&`는 실패 시 echo 를 건너뛴다).
      * 원명령이 실패해도 sentinel 은 반드시 방출되어 경계·RC 를 회수한다.
      *
-     * @param cmd   원명령(호출부가 [RouteCommands] 로 생성·검증). @param nonce 명령별 고유 nonce.
+     * @param cmd   원명령(호출부의 고정 템플릿·화이트리스트로 생성). @param nonce 명령별 고유 nonce.
      */
     fun wrap(cmd: String, nonce: Long): String = "$cmd; echo $PREFIX${nonce}_\$?"
 

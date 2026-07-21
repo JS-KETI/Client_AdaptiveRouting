@@ -92,7 +92,7 @@ class MainActivity : ComponentActivity() {
                 val reapplyCount by vm.reapplyCount.collectAsState()
                 val reapplyStorm by vm.reapplyStorm.collectAsState()
                 val realSwitchEnabled by vm.realSwitchEnabled.collectAsState()
-                val conntrackAvailable by vm.conntrackAvailable.collectAsState()
+                val preferenceControlAvailable by vm.preferenceControlAvailable.collectAsState()
                 val diagVerbose by vm.diagVerbose.collectAsState()
                 val diagLogBytes by vm.diagLogBytes.collectAsState()
                 Scaffold(modifier = Modifier.fillMaxSize()) { padding ->
@@ -110,7 +110,7 @@ class MainActivity : ComponentActivity() {
                         reapplyCount = reapplyCount,
                         reapplyStorm = reapplyStorm,
                         realSwitchEnabled = realSwitchEnabled,
-                        conntrackAvailable = conntrackAvailable,
+                        preferenceControlAvailable = preferenceControlAvailable,
                         diagVerbose = diagVerbose,
                         diagLogBytes = diagLogBytes,
                         onStart = { RoutingForegroundService.start(this) },
@@ -203,14 +203,14 @@ private fun MainScreen(
     reapplyCount: Int,
     reapplyStorm: Boolean,
     realSwitchEnabled: Boolean,
-    conntrackAvailable: Boolean,
+    preferenceControlAvailable: Boolean,
     diagVerbose: Boolean,
     diagLogBytes: Long,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onSetMode: (NetworkPath?) -> Unit,   // null=AUTO, WIFI/CELLULAR=MANUAL 고정
     onSetRealSwitch: (Boolean) -> Unit,  // 실전환(root) 토글
-    onTeardown: () -> Unit,              // 원복(전체 규칙 해제)
+    onTeardown: () -> Unit,              // 원복(Android 기본 scorer 복구)
     onSetVerbose: (Boolean) -> Unit,     // 진단 verbose 토글
     onExportZip: () -> Unit,             // 로그 내보내기(zip)
     onExportCsv: () -> Unit,             // CSV 내보내기(튜닝용)
@@ -262,7 +262,7 @@ private fun MainScreen(
             reapplyCount = reapplyCount,
             reapplyStorm = reapplyStorm,
             realSwitchEnabled = realSwitchEnabled,
-            conntrackAvailable = conntrackAvailable,
+            preferenceControlAvailable = preferenceControlAvailable,
             onSetRealSwitch = onSetRealSwitch,
             onTeardown = onTeardown,
         )
@@ -434,9 +434,9 @@ private fun FsmCard(
  * root·실전환 제어 카드 (산출물 A §7·§11).
  *
  * - root 상태 배너: 미확보 시 "모니터 전용 모드"(F6) 경고.
- * - 실전환(root) 토글: 기본 OFF(dry-run). ON 시 서비스가 setup+reconcile 수행(실기기에서만 실제 전환).
- * - applied 경로·reapplyCount·conntrack 진단·재적용 폭풍 경고 표시.
- * - 원복 버튼: 규칙 전체 해제(§7.2 teardown) → 폴스루 stock 복귀.
+ * - 실전환(root) 토글: 기본 OFF(dry-run). ON 시 OS 기본망 선호를 실제 전환한다.
+ * - applied 경로·reapplyCount·score 명령 지원 여부·재적용 폭풍 경고 표시.
+ * - 원복 버튼: WiFi scorer override를 reset해 stock 기본망/테더링으로 복귀한다.
  */
 @Composable
 private fun RootControlCard(
@@ -446,7 +446,7 @@ private fun RootControlCard(
     reapplyCount: Int,
     reapplyStorm: Boolean,
     realSwitchEnabled: Boolean,
-    conntrackAvailable: Boolean,
+    preferenceControlAvailable: Boolean,
     onSetRealSwitch: (Boolean) -> Unit,
     onTeardown: () -> Unit,
 ) {
@@ -465,14 +465,14 @@ private fun RootControlCard(
                 )
             }
             MonoRow("root", if (rootAvailable) "확보됨" else "없음")
-            MonoRow("적용 경로", appliedPath?.let { pathLabel(it) } ?: "미적용 (폴스루)")
+            MonoRow("적용 경로", appliedPath?.let { pathLabel(it) } ?: "미적용 (기본 선택)")
             MonoRow("재적용", "$reapplyCount 회")
-            if (!conntrackAvailable) {
-                MonoRow("conntrack", "부재 — flush 생략 모드 (F11)")
+            if (!preferenceControlAvailable) {
+                MonoRow("기본망 제어", "cmd wifi score 명령 미지원")
             }
             if (reapplyStorm) {
                 Text(
-                    text = "재적용 폭풍 감지 (분당 >10회) — 외부 간섭 의심 (F8).",
+                    text = "재적용 폭풍 감지 (분당 >10회) — WiFi 세션/OEM 동작 확인 필요.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(top = 4.dp),
@@ -505,12 +505,12 @@ private fun RootControlCard(
 
             Spacer(Modifier.height(8.dp))
 
-            // 원복 버튼 (§7.2 teardown).
+            // 원복 버튼 — Android 기본 scorer 복구.
             OutlinedButton(
                 onClick = onTeardown,
                 enabled = running && rootAvailable,
             ) {
-                Text("원복 (규칙 전체 해제)")
+                Text("원복 (기본망 선택 복구)")
             }
         }
     }

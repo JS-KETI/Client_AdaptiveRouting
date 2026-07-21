@@ -1,7 +1,7 @@
 package dev.jsketi.adaptiverouting.data.log
 
 import dev.jsketi.adaptiverouting.data.network.CellSignal
-import dev.jsketi.adaptiverouting.data.root.SwitchEvent
+import dev.jsketi.adaptiverouting.data.preference.PreferenceSwitchEvent
 import dev.jsketi.adaptiverouting.domain.model.NetworkPath
 import dev.jsketi.adaptiverouting.domain.model.PathQuality
 import dev.jsketi.adaptiverouting.domain.usecase.DecisionEvent
@@ -66,40 +66,38 @@ internal object DiagFields {
         "detail" to e.detail,
     )
 
-    /** SWITCH 필드 — SwitchEvent 종류별. type + 종류별 상세. */
-    fun switch(ev: SwitchEvent): List<Pair<String, Any?>> = when (ev) {
-        is SwitchEvent.Setup -> listOf("type" to "Setup", "ok" to ev.ok)
-        SwitchEvent.Teardown -> listOf("type" to "Teardown")
-        is SwitchEvent.Applied -> listOf(
-            "type" to "Applied", "target" to ev.target.name,
-            "iface" to ev.iface, "gateway" to ev.gateway, "reason" to ev.reason,
+    /** SWITCH 필드 — 기본망 선호 요청·검증·원복·lease 이벤트. */
+    fun switch(ev: PreferenceSwitchEvent): List<Pair<String, Any?>> = when (ev) {
+        is PreferenceSwitchEvent.Prepared -> listOf(
+            "type" to "Prepared", "ok" to ev.ok, "legacyCleanup" to ev.legacyCleanup,
         )
-        is SwitchEvent.Verified -> listOf(
+        PreferenceSwitchEvent.Restored -> listOf("type" to "Restored")
+        is PreferenceSwitchEvent.Requested -> listOf(
+            "type" to "Requested", "target" to ev.target.name,
+            "iface" to ev.iface, "reason" to ev.reason,
+        )
+        is PreferenceSwitchEvent.Verified -> listOf(
             "type" to "Verified", "target" to ev.target.name, "iface" to ev.iface,
-            "reason" to ev.reason, "gapMs" to ev.gapMs,
+            "reason" to ev.reason, "durationMs" to ev.durationMs, "tetherVerified" to ev.tetherVerified,
         )
-        is SwitchEvent.Failed -> listOf(
+        is PreferenceSwitchEvent.Failed -> listOf(
             "type" to "Failed", "target" to ev.target.name,
             "result" to ev.result.name, "detail" to ev.detail,
         )
-        is SwitchEvent.RolledBack -> listOf("type" to "RolledBack", "target" to ev.target.name)
-        is SwitchEvent.GuardRejected -> listOf(
-            "type" to "GuardRejected", "target" to ev.target.name,
-            "iface" to ev.iface, "gateway" to ev.gateway,
+        is PreferenceSwitchEvent.RolledBack -> listOf(
+            "type" to "RolledBack", "to" to ev.to?.name, "verified" to ev.verified,
         )
-        is SwitchEvent.Reapplied -> listOf(
+        is PreferenceSwitchEvent.Reapplied -> listOf(
             "type" to "Reapplied", "count" to ev.count, "storm" to ev.storm, "detail" to ev.detail,
         )
-        is SwitchEvent.ReapplyStorm -> listOf("type" to "ReapplyStorm", "detail" to ev.detail)
-        is SwitchEvent.TetherScaffold -> listOf(
-            "type" to "TetherScaffold", "installed" to ev.installed, "iface" to ev.iface,
-        )
+        is PreferenceSwitchEvent.ReapplyStorm -> listOf("type" to "ReapplyStorm", "detail" to ev.detail)
+        is PreferenceSwitchEvent.FailsafeArmed -> listOf("type" to "FailsafeArmed", "leaseMs" to ev.leaseMs)
     }
 
-    /** SwitchEvent → 레벨(실패·storm 은 WARN). */
-    fun switchLevel(ev: SwitchEvent): DiagLevel = when (ev) {
-        is SwitchEvent.Failed, is SwitchEvent.ReapplyStorm, is SwitchEvent.GuardRejected -> DiagLevel.WARN
-        is SwitchEvent.Setup -> if (ev.ok) DiagLevel.INFO else DiagLevel.WARN
+    /** 기본망 전환 이벤트 → 레벨. */
+    fun switchLevel(ev: PreferenceSwitchEvent): DiagLevel = when (ev) {
+        is PreferenceSwitchEvent.Failed, is PreferenceSwitchEvent.ReapplyStorm -> DiagLevel.WARN
+        is PreferenceSwitchEvent.Prepared -> if (ev.ok) DiagLevel.INFO else DiagLevel.WARN
         else -> DiagLevel.INFO
     }
 

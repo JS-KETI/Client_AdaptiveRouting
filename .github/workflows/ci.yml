@@ -1,0 +1,53 @@
+name: CI
+
+# PR·push gate: unit(:app 178 + :estimator 55) / lint / assemble / golden vector.
+#
+# golden vector 규칙(§20.4): vector JSON을 바꾸면 반드시
+#   1) 이 저장소의 VECTOR_MANIFEST.sha256 을 함께 갱신하고 (아래 job이 강제)
+#   2) adaptive-routing-bond 의 proto/test-vectors/ 사본과 MANIFEST.toml 의
+#      SHA·commit pin 을 같은 작업 주기에 갱신한다 (Rust CI 의 golden-interop
+#      job 이 이 저장소의 원본을 내려받아 바이트 비교로 강제).
+#
+# 모든 third-party action 은 immutable commit SHA 로 pin 한다.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  golden-manifest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: golden vector sentinel 검증
+        working-directory: app/src/test/resources/bonding
+        run: sha256sum -c VECTOR_MANIFEST.sha256
+
+  build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@d9c87d481d55275bb5441eef3fe0e46805f9ef70 # v3
+      - run: chmod +x ./gradlew
+      - name: unit·estimator·lint·assemble (golden 테스트 포함)
+        run: >-
+          ./gradlew --no-daemon
+          :app:testDebugUnitTest
+          :estimator:test
+          :app:lintDebug
+          :app:assembleDebug

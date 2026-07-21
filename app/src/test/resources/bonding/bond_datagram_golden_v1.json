@@ -1,0 +1,502 @@
+{
+  "format": "ar-bond1-datagram-golden",
+  "version": 1,
+  "generator": "Client_AdaptiveRouting BondDatagramGoldenVectors (Kotlin oracle)",
+  "vectors": [
+    {
+      "name": "data_minimal",
+      "description": "smallest canonical DATA, 1-byte payload",
+      "hex": "0101000000000007000000000000000b000000000000000d0000001100020000000100010001000001",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "DATA",
+        "flags": 0,
+        "tunnelId": 7,
+        "packetId": "11",
+        "flowId": "13",
+        "flowSeq": 17,
+        "mtuEpoch": 2,
+        "fragOffset": 0,
+        "fragLen": 1,
+        "innerTotal": 1,
+        "fragIndex": 0,
+        "fragCount": 1,
+        "reserved": 0
+      },
+      "payloadHex": "01"
+    },
+    {
+      "name": "data_pair",
+      "description": "canonical DATA with 2-byte payload",
+      "hex": "0101000000000007000000000000000b000000000000000d000000110002000000020002000100000102",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "DATA",
+        "flags": 0,
+        "tunnelId": 7,
+        "packetId": "11",
+        "flowId": "13",
+        "flowSeq": 17,
+        "mtuEpoch": 2,
+        "fragOffset": 0,
+        "fragLen": 2,
+        "innerTotal": 2,
+        "fragIndex": 0,
+        "fragCount": 1,
+        "reserved": 0
+      },
+      "payloadHex": "0102"
+    },
+    {
+      "name": "data_wire_layout_pin",
+      "description": "pins the exact 40-byte big-endian layout used by the Kotlin unit test",
+      "hex": "0101000589abcdef0123456789abcdeffedcba987654321010203040506000000003000300010000aabbcc",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "DATA",
+        "flags": 5,
+        "tunnelId": 2309737967,
+        "packetId": "81985529216486895",
+        "flowId": "18364758544493064720",
+        "flowSeq": 270544960,
+        "mtuEpoch": 20576,
+        "fragOffset": 0,
+        "fragLen": 3,
+        "innerTotal": 3,
+        "fragIndex": 0,
+        "fragCount": 1,
+        "reserved": 0
+      },
+      "payloadHex": "aabbcc"
+    },
+    {
+      "name": "data_max_unsigned",
+      "description": "every unsigned field at its maximum wire value",
+      "hex": "01010005ffffffffffffffffffffffffffffffffffffffffffffffffffff0000000300030001000080007f",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "DATA",
+        "flags": 5,
+        "tunnelId": 4294967295,
+        "packetId": "18446744073709551615",
+        "flowId": "18446744073709551615",
+        "flowSeq": 4294967295,
+        "mtuEpoch": 65535,
+        "fragOffset": 0,
+        "fragLen": 3,
+        "innerTotal": 3,
+        "fragIndex": 0,
+        "fragCount": 1,
+        "reserved": 0
+      },
+      "payloadHex": "80007f"
+    },
+    {
+      "name": "data_empty_payload",
+      "description": "zero-length inner packet is canonical",
+      "hex": "0101000000000007000000000000000b000000000000000d00000011000200000000000000010000",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "DATA",
+        "flags": 0,
+        "tunnelId": 7,
+        "packetId": "11",
+        "flowId": "13",
+        "flowSeq": 17,
+        "mtuEpoch": 2,
+        "fragOffset": 0,
+        "fragLen": 0,
+        "innerTotal": 0,
+        "fragIndex": 0,
+        "fragCount": 1,
+        "reserved": 0
+      },
+      "payloadHex": ""
+    },
+    {
+      "name": "data_priority_flag",
+      "description": "PRIORITY flag alone",
+      "hex": "0101000400000007000000000000000b000000000000000d0000001100020000000100010001000001",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "DATA",
+        "flags": 4,
+        "tunnelId": 7,
+        "packetId": "11",
+        "flowId": "13",
+        "flowSeq": 17,
+        "mtuEpoch": 2,
+        "fragOffset": 0,
+        "fragLen": 1,
+        "innerTotal": 1,
+        "fragIndex": 0,
+        "fragCount": 1,
+        "reserved": 0
+      },
+      "payloadHex": "01"
+    },
+    {
+      "name": "data_duplicate_flag",
+      "description": "DUPLICATE flag alone",
+      "hex": "0101000100000007000000000000000b000000000000000d0000001100020000000100010001000001",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "DATA",
+        "flags": 1,
+        "tunnelId": 7,
+        "packetId": "11",
+        "flowId": "13",
+        "flowSeq": 17,
+        "mtuEpoch": 2,
+        "fragOffset": 0,
+        "fragLen": 1,
+        "innerTotal": 1,
+        "fragIndex": 0,
+        "fragCount": 1,
+        "reserved": 0
+      },
+      "payloadHex": "01"
+    },
+    {
+      "name": "frag_first",
+      "description": "fragment 0/3 of a 10-byte inner packet",
+      "hex": "0101000200000007000000000000000b000000000000000d00000011000200000004000a0003000010111213",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "DATA",
+        "flags": 2,
+        "tunnelId": 7,
+        "packetId": "11",
+        "flowId": "13",
+        "flowSeq": 17,
+        "mtuEpoch": 2,
+        "fragOffset": 0,
+        "fragLen": 4,
+        "innerTotal": 10,
+        "fragIndex": 0,
+        "fragCount": 3,
+        "reserved": 0
+      },
+      "payloadHex": "10111213"
+    },
+    {
+      "name": "frag_middle",
+      "description": "fragment 1/3 of a 10-byte inner packet",
+      "hex": "0101000200000007000000000000000b000000000000000d00000011000200040004000a0103000020212223",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "DATA",
+        "flags": 2,
+        "tunnelId": 7,
+        "packetId": "11",
+        "flowId": "13",
+        "flowSeq": 17,
+        "mtuEpoch": 2,
+        "fragOffset": 4,
+        "fragLen": 4,
+        "innerTotal": 10,
+        "fragIndex": 1,
+        "fragCount": 3,
+        "reserved": 0
+      },
+      "payloadHex": "20212223"
+    },
+    {
+      "name": "frag_last",
+      "description": "fragment 2/3 of a 10-byte inner packet",
+      "hex": "0101000200000007000000000000000b000000000000000d00000011000200080002000a020300003031",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "DATA",
+        "flags": 2,
+        "tunnelId": 7,
+        "packetId": "11",
+        "flowId": "13",
+        "flowSeq": 17,
+        "mtuEpoch": 2,
+        "fragOffset": 8,
+        "fragLen": 2,
+        "innerTotal": 10,
+        "fragIndex": 2,
+        "fragCount": 3,
+        "reserved": 0
+      },
+      "payloadHex": "3031"
+    },
+    {
+      "name": "frag_max_count",
+      "description": "last fragment with the maximum fragment count 16",
+      "hex": "0101000200000007000000000000000b000000000000000d000000110002000f000100100f10000077",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "DATA",
+        "flags": 2,
+        "tunnelId": 7,
+        "packetId": "11",
+        "flowId": "13",
+        "flowSeq": 17,
+        "mtuEpoch": 2,
+        "fragOffset": 15,
+        "fragLen": 1,
+        "innerTotal": 16,
+        "fragIndex": 15,
+        "fragCount": 16,
+        "reserved": 0
+      },
+      "payloadHex": "77"
+    },
+    {
+      "name": "probe_canonical",
+      "description": "PROBE with canonical zeroed flow/MTU fields",
+      "hex": "0102000400000007000000000000000b0000000000000000000000000000000000020002000100000405",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "PROBE",
+        "flags": 4,
+        "tunnelId": 7,
+        "packetId": "11",
+        "flowId": "0",
+        "flowSeq": 0,
+        "mtuEpoch": 0,
+        "fragOffset": 0,
+        "fragLen": 2,
+        "innerTotal": 2,
+        "fragIndex": 0,
+        "fragCount": 1,
+        "reserved": 0
+      },
+      "payloadHex": "0405"
+    },
+    {
+      "name": "probe_36b_payload",
+      "description": "PROBE carrying the PROPOSED 36-byte payload size (payload bytes opaque here)",
+      "hex": "0102000400000007000000000000000b000000000000000000000000000000000024002400010000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "PROBE",
+        "flags": 4,
+        "tunnelId": 7,
+        "packetId": "11",
+        "flowId": "0",
+        "flowSeq": 0,
+        "mtuEpoch": 0,
+        "fragOffset": 0,
+        "fragLen": 36,
+        "innerTotal": 36,
+        "fragIndex": 0,
+        "fragCount": 1,
+        "reserved": 0
+      },
+      "payloadHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223"
+    },
+    {
+      "name": "report_canonical",
+      "description": "DELIVERY_REPORT with canonical zeroed flow/MTU fields",
+      "hex": "0103000000000007000000000000000b00000000000000000000000000000000000400040001000006070809",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "DELIVERY_REPORT",
+        "flags": 0,
+        "tunnelId": 7,
+        "packetId": "11",
+        "flowId": "0",
+        "flowSeq": 0,
+        "mtuEpoch": 0,
+        "fragOffset": 0,
+        "fragLen": 4,
+        "innerTotal": 4,
+        "fragIndex": 0,
+        "fragCount": 1,
+        "reserved": 0
+      },
+      "payloadHex": "06070809"
+    },
+    {
+      "name": "report_60b_payload",
+      "description": "DELIVERY_REPORT carrying the PROPOSED 60-byte payload size",
+      "hex": "0103000000000007000000000000000b00000000000000000000000000000000003c003c00010000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b",
+      "result": "OK",
+      "header": {
+        "version": 1,
+        "type": "DELIVERY_REPORT",
+        "flags": 0,
+        "tunnelId": 7,
+        "packetId": "11",
+        "flowId": "0",
+        "flowSeq": 0,
+        "mtuEpoch": 0,
+        "fragOffset": 0,
+        "fragLen": 60,
+        "innerTotal": 60,
+        "fragIndex": 0,
+        "fragCount": 1,
+        "reserved": 0
+      },
+      "payloadHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b"
+    },
+    {
+      "name": "truncated_empty",
+      "description": "0 bytes",
+      "hex": "",
+      "result": "TRUNCATED_HEADER"
+    },
+    {
+      "name": "truncated_39",
+      "description": "one byte short of the fixed header",
+      "hex": "000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "result": "TRUNCATED_HEADER"
+    },
+    {
+      "name": "bad_version_2",
+      "description": "version 2 is not supported",
+      "hex": "0201000000000007000000000000000b000000000000000d0000001100020000000100010001000001",
+      "result": "UNSUPPORTED_VERSION"
+    },
+    {
+      "name": "version_checked_before_type",
+      "description": "version 2 with unknown type 0 must report UNSUPPORTED_VERSION",
+      "hex": "0200000000000007000000000000000b000000000000000d0000001100020000000100010001000001",
+      "result": "UNSUPPORTED_VERSION"
+    },
+    {
+      "name": "unknown_type_0",
+      "description": "type 0 is unassigned",
+      "hex": "0100000000000007000000000000000b000000000000000d0000001100020000000100010001000001",
+      "result": "UNKNOWN_TYPE"
+    },
+    {
+      "name": "unknown_type_99",
+      "description": "type 99 is unassigned",
+      "hex": "0163000000000007000000000000000b000000000000000d0000001100020000000100010001000001",
+      "result": "UNKNOWN_TYPE"
+    },
+    {
+      "name": "type_checked_before_flags",
+      "description": "unknown type with unknown flag must report UNKNOWN_TYPE",
+      "hex": "0163800000000007000000000000000b000000000000000d0000001100020000000100010001000001",
+      "result": "UNKNOWN_TYPE"
+    },
+    {
+      "name": "unknown_flag_bit15",
+      "description": "flag bit 15 is unassigned",
+      "hex": "0101800000000007000000000000000b000000000000000d0000001100020000000100010001000001",
+      "result": "UNKNOWN_FLAGS"
+    },
+    {
+      "name": "unknown_flag_bit3",
+      "description": "flag bit 3 is unassigned",
+      "hex": "0101000800000007000000000000000b000000000000000d0000001100020000000100010001000001",
+      "result": "UNKNOWN_FLAGS"
+    },
+    {
+      "name": "reserved_nonzero",
+      "description": "reserved must decode as zero",
+      "hex": "0101000000000007000000000000000b000000000000000d0000001100020000000100010001000101",
+      "result": "NON_ZERO_RESERVED"
+    },
+    {
+      "name": "length_mismatch_extra",
+      "description": "trailing bytes beyond frag_len",
+      "hex": "0101000589abcdef0123456789abcdeffedcba987654321010203040506000000003000300010000aabbcc00000000",
+      "result": "LENGTH_MISMATCH"
+    },
+    {
+      "name": "length_mismatch_short_payload",
+      "description": "payload one byte shorter than frag_len",
+      "hex": "0101000589abcdef0123456789abcdeffedcba987654321010203040506000000003000300010000aabb",
+      "result": "LENGTH_MISMATCH"
+    },
+    {
+      "name": "frag_count_zero",
+      "description": "frag_count 0 is invalid",
+      "hex": "0101000000000007000000000000000b000000000000000d0000001100020000000100010000000001",
+      "result": "INVALID_FRAGMENT"
+    },
+    {
+      "name": "frag_count_17",
+      "description": "frag_count 17 exceeds the maximum 16",
+      "hex": "0101000000000007000000000000000b000000000000000d0000001100020000000100010011000001",
+      "result": "INVALID_FRAGMENT"
+    },
+    {
+      "name": "frag_index_ge_count",
+      "description": "frag_index must be below frag_count",
+      "hex": "0101000000000007000000000000000b000000000000000d0000001100020000000100010101000001",
+      "result": "INVALID_FRAGMENT"
+    },
+    {
+      "name": "frag_end_exceeds_total",
+      "description": "offset 4 + len 4 exceeds mutated inner_total 7",
+      "hex": "0101000200000007000000000000000b000000000000000d0000001100020004000400070103000020212223",
+      "result": "INVALID_FRAGMENT"
+    },
+    {
+      "name": "unfrag_offset_nonzero",
+      "description": "offset 1 on an unfragmented datagram overruns inner_total",
+      "hex": "0101000000000007000000000000000b000000000000000d0000001100020001000100010001000001",
+      "result": "INVALID_FRAGMENT"
+    },
+    {
+      "name": "unfrag_inner_total_bigger",
+      "description": "inner_total larger than the single fragment is non-canonical",
+      "hex": "0101000000000007000000000000000b000000000000000d000000110002000000020003000100000102",
+      "result": "NON_CANONICAL_FIELDS"
+    },
+    {
+      "name": "unfrag_with_fragment_flag",
+      "description": "FRAGMENT flag with frag_count 1 is non-canonical",
+      "hex": "0101000200000007000000000000000b000000000000000d0000001100020000000100010001000001",
+      "result": "NON_CANONICAL_FIELDS"
+    },
+    {
+      "name": "frag_without_flag",
+      "description": "frag_count above 1 without the FRAGMENT flag",
+      "hex": "0101000000000007000000000000000b000000000000000d00000011000200000004000a0003000010111213",
+      "result": "NON_CANONICAL_FIELDS"
+    },
+    {
+      "name": "frag_empty_payload",
+      "description": "fragmented datagram with a zero-length fragment",
+      "hex": "0101000200000007000000000000000b000000000000000d00000011000200000000000a00030000",
+      "result": "INVALID_FRAGMENT"
+    },
+    {
+      "name": "probe_with_flow_id",
+      "description": "PROBE must zero flow_id",
+      "hex": "0102000400000007000000000000000b0000000000000001000000000000000000020002000100000405",
+      "result": "NON_CANONICAL_FIELDS"
+    },
+    {
+      "name": "probe_with_flow_seq",
+      "description": "PROBE must zero flow_seq",
+      "hex": "0102000400000007000000000000000b0000000000000000000000010000000000020002000100000405",
+      "result": "NON_CANONICAL_FIELDS"
+    },
+    {
+      "name": "probe_with_mtu_epoch",
+      "description": "PROBE must zero mtu_epoch",
+      "hex": "0102000400000007000000000000000b0000000000000000000000000001000000020002000100000405",
+      "result": "NON_CANONICAL_FIELDS"
+    },
+    {
+      "name": "report_fragmented",
+      "description": "a well-formed fragment envelope is still rejected for non-DATA types",
+      "hex": "0103000200000007000000000000000b000000000000000000000000000000000001000200020000ab",
+      "result": "NON_CANONICAL_FIELDS"
+    }
+  ]
+}

@@ -107,6 +107,26 @@
       "result": "INVALID_FRAGMENT"
     },
     {
+      "name": "set_wrong_count_beats_duplicate_index",
+      "description": "size != frag_count is detected before the duplicate index",
+      "datagrams": [
+        "0101000200001234000000000000002a0000000000000054000000030002000000020004000200000102",
+        "0101000200001234000000000000002a0000000000000054000000030002000200020004000200000304",
+        "0101000200001234000000000000002a0000000000000054000000030002000200020004010200000506"
+      ],
+      "result": "FRAGMENT_SET_MISMATCH"
+    },
+    {
+      "name": "set_duplicate_index_beats_gap",
+      "description": "duplicate index is detected before the offset gap",
+      "datagrams": [
+        "0101000200001234000000000000002a0000000000000054000000030002000000020006000300000102",
+        "0101000200001234000000000000002a0000000000000054000000030002000200020006000300000304",
+        "0101000200001234000000000000002a0000000000000054000000030002000400020006020300000506"
+      ],
+      "result": "DUPLICATE_FRAGMENT"
+    },
+    {
       "name": "encode_tunnel_id_out_of_range",
       "description": "tunnelId above u32 cannot be encoded",
       "encodeField": "tunnelId",

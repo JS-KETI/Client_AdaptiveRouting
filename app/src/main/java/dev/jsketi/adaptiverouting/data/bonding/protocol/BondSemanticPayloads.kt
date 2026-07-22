@@ -22,6 +22,7 @@ enum class BondSemanticError {
     UNKNOWN_LEG,
     NON_ZERO_RESERVED_FIELD,
     UNKNOWN_STATUS_FLAGS,
+    NON_CANONICAL_BITMAP,
 }
 
 class BondSemanticException(
@@ -157,7 +158,11 @@ object BondReportStatusFlags {
  * delivered 여부다. 비트 k = `(bitmap[k/8] shr (k%8)) and 1` — byte 0의 LSB가
  * largest-1이다. report는 transport ACK의 대체가 아니라 최종 TUN 주입의 증거다.
  */
-data class BondDeliveryReportPayload(
+/**
+ * immutable value 타입(§22): deliveryBitmap을 방어 복사해 보관하고 접근 시에도 복사본을
+ * 돌려주며, 값 동등성은 bitmap contentEquals로 판정한다. 외부에서 내부 배열을 변경할 수 없다.
+ */
+class BondDeliveryReportPayload(
     val direction: BondReportDirection,
     val observedLeg: BondReportLeg,
     val statusFlags: Int,
@@ -165,9 +170,73 @@ data class BondDeliveryReportPayload(
     val observedGeneration: ULong,
     val observedProbeId: ULong,
     val largestDeliveredDataId: ULong,
-    val deliveryBitmap: ByteArray,
+    deliveryBitmap: ByteArray,
     val receiverTimestampUs: ULong,
-)
+) {
+    private val bitmapStore: ByteArray = deliveryBitmap.copyOf()
+
+    /** 내부 배열의 방어 복사본. 반환값을 변경해도 payload는 불변이다. */
+    val deliveryBitmap: ByteArray get() = bitmapStore.copyOf()
+
+    fun copy(
+        direction: BondReportDirection = this.direction,
+        observedLeg: BondReportLeg = this.observedLeg,
+        statusFlags: Int = this.statusFlags,
+        healthEpoch: ULong = this.healthEpoch,
+        observedGeneration: ULong = this.observedGeneration,
+        observedProbeId: ULong = this.observedProbeId,
+        largestDeliveredDataId: ULong = this.largestDeliveredDataId,
+        deliveryBitmap: ByteArray = this.bitmapStore,
+        receiverTimestampUs: ULong = this.receiverTimestampUs,
+    ): BondDeliveryReportPayload = BondDeliveryReportPayload(
+        direction, observedLeg, statusFlags, healthEpoch, observedGeneration,
+        observedProbeId, largestDeliveredDataId, deliveryBitmap, receiverTimestampUs,
+    )
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is BondDeliveryReportPayload) return false
+        return direction == other.direction &&
+            observedLeg == other.observedLeg &&
+            statusFlags == other.statusFlags &&
+            healthEpoch == other.healthEpoch &&
+            observedGeneration == other.observedGeneration &&
+            observedProbeId == other.observedProbeId &&
+            largestDeliveredDataId == other.largestDeliveredDataId &&
+            receiverTimestampUs == other.receiverTimestampUs &&
+            bitmapStore.contentEquals(other.bitmapStore)
+    }
+
+    override fun hashCode(): Int {
+        var result = direction.hashCode()
+        result = 31 * result + observedLeg.hashCode()
+        result = 31 * result + statusFlags
+        result = 31 * result + healthEpoch.hashCode()
+        result = 31 * result + observedGeneration.hashCode()
+        result = 31 * result + observedProbeId.hashCode()
+        result = 31 * result + largestDeliveredDataId.hashCode()
+        result = 31 * result + receiverTimestampUs.hashCode()
+        result = 31 * result + bitmapStore.contentHashCode()
+        return result
+    }
+}
+
+/**
+ * delivery bitmap canonical 규칙(§20): 비트 k는 `largestDeliveredDataId - 1 - k`를
+ * 가리킨다. 존재할 수 없는 id(음수)를 가리키는 비트(k >= largest)는 0이어야 하고,
+ * largest==0이면 모든 비트가 0이어야 한다.
+ */
+internal fun bitmapIsCanonical(largest: ULong, bitmap: ByteArray): Boolean {
+    val totalBits = bitmap.size * 8
+    val validBits = if (largest >= totalBits.toULong()) totalBits.toULong() else largest
+    for (k in 0 until totalBits) {
+        val bit = (bitmap[k / 8].toInt() shr (k % 8)) and 1
+        if (k.toULong() >= validBits && bit != 0) {
+            return false
+        }
+    }
+    return true
+}
 
 object BondDeliveryReportCodec {
     const val VERSION: Int = 1
@@ -183,6 +252,9 @@ object BondDeliveryReportCodec {
                 BondSemanticError.UNKNOWN_STATUS_FLAGS,
                 "unknown status flags 0x${(payload.statusFlags and BondReportStatusFlags.KNOWN_MASK.inv()).toString(16)}",
             )
+        }
+        if (!bitmapIsCanonical(payload.largestDeliveredDataId, payload.deliveryBitmap)) {
+            fail(BondSemanticError.NON_CANONICAL_BITMAP, "delivery bitmap points before the first packet")
         }
         val output = ByteBuffer.allocate(SIZE).order(ByteOrder.BIG_ENDIAN)
         output.put(VERSION.toByte())
@@ -229,6 +301,9 @@ object BondDeliveryReportCodec {
         val largestDeliveredDataId = input.getLong().toULong()
         val bitmap = ByteArray(BITMAP_SIZE)
         input.get(bitmap)
+        if (!bitmapIsCanonical(largestDeliveredDataId, bitmap)) {
+            fail(BondSemanticError.NON_CANONICAL_BITMAP, "delivery bitmap points before the first packet")
+        }
         val receiverTimestampUs = input.getLong().toULong()
         return BondDeliveryReportPayload(
             direction = direction,

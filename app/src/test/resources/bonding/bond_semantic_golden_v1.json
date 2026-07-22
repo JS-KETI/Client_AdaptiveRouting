@@ -116,6 +116,13 @@
       "result": "NON_ZERO_RESERVED_FIELD"
     },
     {
+      "name": "probe_kind_beats_reserved",
+      "description": "bad kind + nonzero reserved → kind first",
+      "payload": "PROBE",
+      "hex": "010000010000000000000005000000000000000200000000000003e80000000000000007",
+      "result": "UNKNOWN_KIND"
+    },
+    {
       "name": "report_uplink_minimal",
       "description": "uplink report with largest-1 delivered",
       "payload": "DELIVERY_REPORT",
@@ -267,6 +274,59 @@
       "payload": "DELIVERY_REPORT",
       "hex": "0101018000000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007d0",
       "result": "UNKNOWN_STATUS_FLAGS"
+    },
+    {
+      "name": "report_largest_zero_empty_bitmap",
+      "description": "largest 0 requires an all-zero bitmap",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0101010000000000000000050000000000000002000000000000000900000000000000000000000000000000000000000000000000000000000007d0",
+      "result": "OK",
+      "report": {
+        "direction": "UPLINK_DELIVERY",
+        "observedLeg": "WIFI",
+        "statusFlags": 0,
+        "healthEpoch": "5",
+        "observedGeneration": "2",
+        "observedProbeId": "9",
+        "largestDeliveredDataId": "0",
+        "deliveryBitmapHex": "00000000000000000000000000000000",
+        "receiverTimestampUs": "2000"
+      }
+    },
+    {
+      "name": "report_largest_zero_with_set_bit",
+      "description": "a set bit with largest 0 points before the first packet",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0101010000000000000000050000000000000002000000000000000900000000000000000100000000000000000000000000000000000000000007d0",
+      "result": "NON_CANONICAL_BITMAP"
+    },
+    {
+      "name": "report_bit_beyond_largest",
+      "description": "bits at index >= largest must be zero",
+      "payload": "DELIVERY_REPORT",
+      "hex": "010202000000000000000005000000000000000200000000000000090000000000000003ff00000000000000000000000000000000000000000007d0",
+      "result": "NON_CANONICAL_BITMAP"
+    },
+    {
+      "name": "report_oversized_beats_version",
+      "description": "length is checked before version",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0901010000000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007d000",
+      "result": "OVERSIZED_PAYLOAD"
+    },
+    {
+      "name": "report_direction_beats_leg_combo",
+      "description": "bad direction + bad leg → direction first",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0109090000000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007d0",
+      "result": "UNKNOWN_DIRECTION"
+    },
+    {
+      "name": "report_leg_beats_status",
+      "description": "bad leg + unknown status flags → leg first",
+      "payload": "DELIVERY_REPORT",
+      "hex": "0101008000000000000000050000000000000002000000000000000900000000000000640100000000000000000000000000000000000000000007d0",
+      "result": "UNKNOWN_LEG"
     }
   ]
 }

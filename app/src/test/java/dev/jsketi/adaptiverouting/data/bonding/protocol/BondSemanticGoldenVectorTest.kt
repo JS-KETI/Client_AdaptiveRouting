@@ -238,6 +238,12 @@ internal object BondSemanticGoldenVectors {
                 probeWire.mutate(3, 1),
                 BondSemanticError.NON_ZERO_RESERVED_FIELD,
             ),
+            ProbeError(
+                "probe_kind_beats_reserved",
+                "bad kind + nonzero reserved → kind first",
+                probeWire.mutate(1, 0).mutate(3, 1),
+                BondSemanticError.UNKNOWN_KIND,
+            ),
             // ---- DELIVERY_REPORT 유효 ----
             ReportOk("report_uplink_minimal", "uplink report with largest-1 delivered", report),
             ReportOk(
@@ -330,6 +336,49 @@ internal object BondSemanticGoldenVectors {
                 reportWire.mutate(3, 0x80),
                 BondSemanticError.UNKNOWN_STATUS_FLAGS,
             ),
+            // ---- §20 canonical bitmap ----
+            ReportOk(
+                "report_largest_zero_empty_bitmap",
+                "largest 0 requires an all-zero bitmap",
+                report.copy(largestDeliveredDataId = 0uL, deliveryBitmap = bitmap()),
+            ),
+            ReportError(
+                "report_largest_zero_with_set_bit",
+                "a set bit with largest 0 points before the first packet",
+                reportWire.mutateU64(28, 0uL), // largest→0, bitmap byte0=0x01 남음
+                BondSemanticError.NON_CANONICAL_BITMAP,
+            ),
+            ReportError(
+                "report_bit_beyond_largest",
+                "bits at index >= largest must be zero",
+                // downlink base: largest 1000, byte0=0xFF. largest를 3으로 낮추면 bit3..7 무효.
+                report.copy(
+                    direction = BondReportDirection.DOWNLINK_DELIVERY,
+                    observedLeg = BondReportLeg.CELLULAR,
+                    largestDeliveredDataId = 1_000uL,
+                    deliveryBitmap = bitmap(0 to 0xFF),
+                ).let { BondDeliveryReportCodec.encode(it) }.mutateU64(28, 3uL),
+                BondSemanticError.NON_CANONICAL_BITMAP,
+            ),
+            // ---- §19 오류 우선순위 복합 ----
+            ReportError(
+                "report_oversized_beats_version",
+                "length is checked before version",
+                (reportWire + byteArrayOf(0)).mutate(0, 9),
+                BondSemanticError.OVERSIZED_PAYLOAD,
+            ),
+            ReportError(
+                "report_direction_beats_leg_combo",
+                "bad direction + bad leg → direction first",
+                reportWire.mutate(1, 9).mutate(2, 9),
+                BondSemanticError.UNKNOWN_DIRECTION,
+            ),
+            ReportError(
+                "report_leg_beats_status",
+                "bad leg + unknown status flags → leg first",
+                reportWire.mutate(2, 0).mutate(3, 0x80),
+                BondSemanticError.UNKNOWN_LEG,
+            ),
         )
     }
 
@@ -340,6 +389,13 @@ internal object BondSemanticGoldenVectors {
 
     private fun ByteArray.mutate(offset: Int, value: Int): ByteArray =
         copyOf().also { it[offset] = value.toByte() }
+
+    private fun ByteArray.mutateU64(offset: Int, value: ULong): ByteArray =
+        copyOf().also {
+            for (i in 0 until 8) {
+                it[offset + i] = ((value shr (8 * (7 - i))) and 0xFFuL).toByte()
+            }
+        }
 
     // ---- canonical JSON 직렬화 ----
 

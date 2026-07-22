@@ -244,6 +244,31 @@ internal object BondFragmentSetGoldenVectors {
                 ),
                 expectedError = BondProtocolError.INVALID_FRAGMENT,
             ),
+            // ---- §19 오류 우선순위 복합 ----
+            SetCase(
+                // 3개인데 모두 count=2를 주장 + index 0 중복 → 개수 불일치가 먼저.
+                name = "set_wrong_count_beats_duplicate_index",
+                description = "size != frag_count is detected before the duplicate index",
+                wires = encodeAll(
+                    fragment(index = 0, offset = 0, payload = byteArrayOf(1, 2), innerTotal = 4, count = 2),
+                    fragment(index = 0, offset = 2, payload = byteArrayOf(3, 4), innerTotal = 4, count = 2),
+                    fragment(index = 1, offset = 2, payload = byteArrayOf(5, 6), innerTotal = 4, count = 2),
+                ),
+                expectedError = BondProtocolError.FRAGMENT_SET_MISMATCH,
+                assembled = null,
+            ),
+            SetCase(
+                // count=3, index 0 중복 + [4,6) 공백 → 중복 index가 gap보다 먼저.
+                name = "set_duplicate_index_beats_gap",
+                description = "duplicate index is detected before the offset gap",
+                wires = encodeAll(
+                    fragment(index = 0, offset = 0, payload = byteArrayOf(1, 2), innerTotal = 6, count = 3),
+                    fragment(index = 0, offset = 2, payload = byteArrayOf(3, 4), innerTotal = 6, count = 3),
+                    fragment(index = 2, offset = 4, payload = byteArrayOf(5, 6), innerTotal = 6, count = 3),
+                ),
+                expectedError = BondProtocolError.DUPLICATE_FRAGMENT,
+                assembled = null,
+            ),
             EncodeErrorCase(
                 name = "encode_tunnel_id_out_of_range",
                 description = "tunnelId above u32 cannot be encoded",

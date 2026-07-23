@@ -7,6 +7,8 @@
 | [전환실행부_재설계_구현노트.md](전환실행부_재설계_구현노트.md) | S1 폐기, OS 기본망 선호 전환, verify/rollback/failsafe, 마이그레이션, 실기기 체크리스트 | 구현 반영 |
 | [멀티패스_본딩_무중단_전환_설계.md](멀티패스_본딩_무중단_전환_설계.md) | Dual-QUIC 본딩, 고정 VPS egress, packet 복제·dedup, PC agent/transparent mode, SLA·단계별 구현 | 상세설계 |
 | [멀티패스_본딩_구현_인수인계_및_진행현황.md](멀티패스_본딩_구현_인수인계_및_진행현황.md) | 현재 커밋·검증 상태, MoQ 재사용 경계, 신규 Rust 저장소, Android/PC/relay 구현 티켓·gate·운영 인수인계 | 구현 기준 |
+| [Fable5_Opus_3트랙_MVP_병렬구현_초기프롬프트.md](Fable5_Opus_3트랙_MVP_병렬구현_초기프롬프트.md) | Fable 5가 지휘하고 Opus 3개가 Linux relay·PC/Android edge·dual-leg runtime을 병렬 구현하기 위한 self-contained 초기 프롬프트 | 실행 지시 |
+| [Fable5_실제_라우팅앱_MVP_구현재개_프롬프트.md](Fable5_실제_라우팅앱_MVP_구현재개_프롬프트.md) | 3트랙 결과 이후 실제 PC→Android→VPS 인터넷 경로와 WiFi↔cellular 전환 앱 완성을 우선하는 Fable5 재개 프롬프트 | 최신 실행 지시 |
 
 상위 문서: `..\..\신호 품질 히트맵 & 이터넷 라우터\라우팅앱_구현플랜.md` (구현 플랜 · 확정 사항)
 와이어프레임: `..\..\신호 품질 히트맵 & 이터넷 라우터\라우터 와이어프레임.png`

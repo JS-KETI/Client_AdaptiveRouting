@@ -50,6 +50,7 @@ class NetworkWarmKeeper(
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
     private var cellularCallback: ConnectivityManager.NetworkCallback? = null
     private var defaultCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var observedDefaultNetwork: Network? = null
 
     fun start() {
         check(wifiCallback == null && cellularCallback == null) {
@@ -104,6 +105,7 @@ class NetworkWarmKeeper(
         wifiCallback = null
         cellularCallback = null
         defaultCallback = null
+        observedDefaultNetwork = null
         _wifiNetwork.value = null
         _cellularNetwork.value = null
         _osDefaultPath.value = null
@@ -193,8 +195,16 @@ class NetworkWarmKeeper(
                         NetworkPath.WIFI
                     networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
                         NetworkPath.CELLULAR
-                    else -> return
+                    else -> null
                 }
+                if (path == null) {
+                    if (observedDefaultNetwork == network) {
+                        observedDefaultNetwork = null
+                        _osDefaultPath.value = null
+                    }
+                    return
+                }
+                observedDefaultNetwork = network
                 if (_osDefaultPath.value != path) {
                     _osDefaultPath.value = path
                     Log.i(TAG, "osDefaultPath → $path network=$network")
@@ -202,9 +212,13 @@ class NetworkWarmKeeper(
             }
 
             override fun onLost(network: Network) {
-                // 기본망 소실 자체는 osDefaultPath 를 null 로 두지 않는다 — 곧 다른 기본망이 onAvailable/
-                // onCapabilitiesChanged 로 따라오며, 그 사이 마지막 경로를 유지하는 편이 UI 흔들림이 적다.
-                Log.d(TAG, "default onLost: $network (osDefaultPath 유지)")
+                if (observedDefaultNetwork == network) {
+                    observedDefaultNetwork = null
+                    _osDefaultPath.value = null
+                    Log.i(TAG, "default onLost (current): $network")
+                } else {
+                    Log.d(TAG, "default onLost (stale, ignored): current=$observedDefaultNetwork lost=$network")
+                }
             }
         }
 

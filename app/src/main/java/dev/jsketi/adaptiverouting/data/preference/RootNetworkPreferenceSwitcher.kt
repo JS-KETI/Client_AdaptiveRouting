@@ -43,6 +43,7 @@ class RootNetworkPreferenceSwitcher(
 
     private var desired: NetworkPath? = null
     private var appliedWifiSession: Long? = null
+    private var scoreOverrideManaged = false
     private var lastCommandMs = 0L
     private var lastLeaseMs = 0L
     private var cleanedTether: String? = null
@@ -53,12 +54,50 @@ class RootNetworkPreferenceSwitcher(
         if (reset.ok) invalidateLease()
         val legacy = cleanupLegacy(tetherIface())
         desired = null
+        appliedWifiSession = null
+        scoreOverrideManaged = false
         _applied.value = null
         onEvent(PreferenceSwitchEvent.Prepared(reset.ok, legacy))
         reset.ok
     }
 
     override suspend fun apply(target: NetworkPath, reason: String): PreferenceSwitchResult = mutex.withLock {
+        val iface = targetIface(target)?.let {
+            runCatching { NetworkPreferenceCommands.requireIface(it) }.getOrNull()
+        } ?: return@withLock fail(target, PreferenceSwitchResult.PRE_FAIL, "목표 iface 없음/거부")
+        if (!handlePresent(target)) return@withLock fail(target, PreferenceSwitchResult.PRE_FAIL, "목표 핸들 없음")
+        if (!boundProbeOk(target)) return@withLock fail(target, PreferenceSwitchResult.PRE_FAIL, "목표 경로 프로브 실패")
+
+        if (shell.available.value) cleanupLegacyIfNeeded()
+        val previous = osDefaultPath()
+        val alreadyConverged = controlPlaneConverged(target, iface)
+        val mustResetManagedOverride = target == NetworkPath.WIFI && scoreOverrideManaged
+        if (alreadyConverged.success && !mustResetManagedOverride) {
+            return@withLock acceptConvergedWithoutCommand(
+                target, iface, reason, alreadyConverged, durationMs = 0L,
+            )
+        }
+
+        if (target == NetworkPath.CELLULAR && wifiSessionId() == null) {
+            val start = nowMs()
+            val naturalFailover = verify(
+                target = target,
+                iface = iface,
+                timeoutMs = config.naturalFailoverWaitMs,
+                requireProbe = false,
+            )
+            if (naturalFailover.success) {
+                return@withLock acceptConvergedWithoutCommand(
+                    target, iface, reason, naturalFailover, nowMs() - start,
+                )
+            }
+            return@withLock fail(
+                target,
+                PreferenceSwitchResult.VERIFY_FAIL,
+                "WiFi 세션 없음; 자연 셀룰러 전환 미확인 (${naturalFailover.tetherDetail})",
+            )
+        }
+
         if (!shell.available.value) return@withLock fail(target, PreferenceSwitchResult.NO_ROOT, "root 세션 없음")
         if (!capabilities().canSwitch) {
             return@withLock fail(target, PreferenceSwitchResult.UNSUPPORTED, "cmd wifi score 명령 미지원")
@@ -66,14 +105,6 @@ class RootNetworkPreferenceSwitcher(
         if (tetherIface() != null && !capabilities().ipRuleInspection) {
             return@withLock fail(target, PreferenceSwitchResult.UNSUPPORTED, "테더 netd 규칙 검증에 ip 필요")
         }
-        val iface = targetIface(target)?.let {
-            runCatching { NetworkPreferenceCommands.requireIface(it) }.getOrNull()
-        } ?: return@withLock fail(target, PreferenceSwitchResult.PRE_FAIL, "목표 iface 없음/거부")
-        if (!handlePresent(target)) return@withLock fail(target, PreferenceSwitchResult.PRE_FAIL, "목표 핸들 없음")
-        if (!boundProbeOk(target)) return@withLock fail(target, PreferenceSwitchResult.PRE_FAIL, "목표 경로 프로브 실패")
-
-        cleanupLegacyIfNeeded()
-        val previous = osDefaultPath()
         if (target == NetworkPath.CELLULAR && !armFailsafe()) {
             return@withLock fail(target, PreferenceSwitchResult.APPLY_FAIL, "failsafe lease 기동 실패")
         }
@@ -86,6 +117,7 @@ class RootNetworkPreferenceSwitcher(
         }
         desired = target
         appliedWifiSession = if (target == NetworkPath.CELLULAR) wifiSessionId() else null
+        scoreOverrideManaged = target == NetworkPath.CELLULAR
         onEvent(PreferenceSwitchEvent.Requested(target, iface, reason))
 
         val verification = verify(target, iface, config.verifyTimeoutMs, requireProbe = true)
@@ -111,18 +143,35 @@ class RootNetworkPreferenceSwitcher(
     }
 
     override suspend fun reconcile(): PreferenceReconcileResult = mutex.withLock {
-        cleanupLegacyIfNeeded()
+        if (shell.available.value) cleanupLegacyIfNeeded()
         val target = desired ?: return@withLock PreferenceReconcileResult(0)
 
-        if (target == NetworkPath.CELLULAR && nowMs() - lastLeaseMs >= config.failsafeRefreshMs) {
-            armFailsafe()
-        }
         val iface = targetIface(target)?.let {
             runCatching { NetworkPreferenceCommands.requireIface(it) }.getOrNull()
         } ?: return@withLock PreferenceReconcileResult(0, detail = "목표 iface 없음")
-        val sessionChanged = target == NetworkPath.CELLULAR && wifiSessionId() != appliedWifiSession
+        val currentWifiSession = wifiSessionId()
+        val sessionChanged = target == NetworkPath.CELLULAR && currentWifiSession != appliedWifiSession
         val converged = controlPlaneConverged(target, iface).success
-        if (!sessionChanged && converged) return@withLock PreferenceReconcileResult(0)
+
+        if (target == NetworkPath.CELLULAR && currentWifiSession == null && converged) {
+            appliedWifiSession = null
+            if (scoreOverrideManaged) invalidateLease()
+            scoreOverrideManaged = false
+            return@withLock PreferenceReconcileResult(0, detail = "WiFi 없음; 자연 셀룰러 전환 유지")
+        }
+        if (!sessionChanged && converged) {
+            if (
+                target == NetworkPath.CELLULAR &&
+                scoreOverrideManaged &&
+                nowMs() - lastLeaseMs >= config.failsafeRefreshMs
+            ) {
+                armFailsafe()
+            }
+            return@withLock PreferenceReconcileResult(0)
+        }
+        if (target == NetworkPath.CELLULAR && currentWifiSession == null) {
+            return@withLock PreferenceReconcileResult(0, detail = "WiFi 세션 없음; score 명령 생략")
+        }
         if (nowMs() - lastCommandMs < config.reapplyCooldownMs) {
             return@withLock PreferenceReconcileResult(0, detail = "재적용 cooldown")
         }
@@ -133,6 +182,8 @@ class RootNetworkPreferenceSwitcher(
         lastCommandMs = nowMs()
         if (!applied.ok) return@withLock PreferenceReconcileResult(0, detail = "재적용 명령 실패")
         appliedWifiSession = if (target == NetworkPath.CELLULAR) wifiSessionId() else null
+        scoreOverrideManaged = target == NetworkPath.CELLULAR
+        if (target == NetworkPath.WIFI) invalidateLease()
         val count = _reapplyCount.value + 1
         _reapplyCount.value = count
         val why = if (sessionChanged) "WiFi 세션 변경" else "기본망/netd upstream 이탈"
@@ -146,6 +197,7 @@ class RootNetworkPreferenceSwitcher(
         desired = null
         _applied.value = null
         appliedWifiSession = null
+        scoreOverrideManaged = false
         val reset = shell.exec(NetworkPreferenceCommands.restoreDefault())
         // reset이 실패하면 기존 root lease를 살려 두어 프로세스 종료 뒤에도 한 번 더 원복을 시도하게 한다.
         if (reset.ok) invalidateLease()
@@ -166,10 +218,12 @@ class RootNetworkPreferenceSwitcher(
             NetworkPreferenceCommands.restoreDefault()
         }
         if (!shell.exec(command).ok) {
+            scoreOverrideManaged = false
             _applied.value = null
             return false
         }
-        if (previous != NetworkPath.CELLULAR) invalidateLease()
+        scoreOverrideManaged = previous == NetworkPath.CELLULAR
+        if (!scoreOverrideManaged) invalidateLease()
         val iface = previous?.let(targetIface)?.let {
             runCatching { NetworkPreferenceCommands.requireIface(it) }.getOrNull()
         }
@@ -188,6 +242,33 @@ class RootNetworkPreferenceSwitcher(
         val tetherVerified: Boolean,
         val tetherDetail: String,
     )
+
+    private fun acceptConvergedWithoutCommand(
+        target: NetworkPath,
+        iface: String,
+        reason: String,
+        verification: Verification,
+        durationMs: Long,
+    ): PreferenceSwitchResult {
+        desired = target
+        appliedWifiSession = if (target == NetworkPath.CELLULAR) wifiSessionId() else null
+        if (target == NetworkPath.WIFI || appliedWifiSession == null) {
+            scoreOverrideManaged = false
+            invalidateLease()
+        }
+        _applied.value = target
+        onEvent(
+            PreferenceSwitchEvent.Verified(
+                target = target,
+                iface = iface,
+                reason = reason,
+                durationMs = durationMs,
+                tetherVerified = verification.tetherVerified,
+                commandApplied = false,
+            ),
+        )
+        return PreferenceSwitchResult.SUCCESS
+    }
 
     private suspend fun verify(
         target: NetworkPath,

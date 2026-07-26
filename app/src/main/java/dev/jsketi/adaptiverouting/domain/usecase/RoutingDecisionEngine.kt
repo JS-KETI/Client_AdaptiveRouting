@@ -98,6 +98,36 @@ class RoutingDecisionEngine(
     fun eventLog(): List<DecisionEvent> = events.toList()
 
     /**
+     * Explicit platform restore 뒤 FSM의 논리 경로를 현재 OS 기본망에 맞춘다.
+     * 자동 판단 모드는 유지하되 이전 전환의 debounce/backoff/lockout 상태는 폐기한다.
+     */
+    fun synchronizeActivePath(observedPath: NetworkPath?, nowMs: Long, reason: String) {
+        val from = phase
+        activePath = observedPath
+        phase = when (observedPath) {
+            NetworkPath.WIFI -> FsmPhase.WIFI_ACTIVE
+            NetworkPath.CELLULAR -> FsmPhase.CELL_ACTIVE
+            null -> FsmPhase.INIT
+        }
+        resetTriggerTimers()
+        suppressUntilMs = 0L
+        fleeHoldoffUntilMs = 0L
+        lockoutUntilMs = 0L
+        failAttempts = 0
+        backoffUntilMs = 0L
+        frozen = false
+        logTransition(
+            now = nowMs,
+            from = from,
+            to = phase,
+            reason = "OS_DEFAULT_SYNC: $reason",
+            trigger = null,
+            tau = null,
+            detail = "observed=$observedPath",
+        )
+    }
+
+    /**
      * 운용 모드 설정 (산출물 A §3). MANUAL 전환 시 지정 경로가 활성이 아니면 즉시 전환을 시도한다
      * (핸들 있으면). AUTO 복귀 시 트리거 평가를 재개한다.
      */

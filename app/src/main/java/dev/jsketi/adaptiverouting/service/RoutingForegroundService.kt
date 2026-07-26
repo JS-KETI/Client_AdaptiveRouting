@@ -54,10 +54,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 전환 실행부와 감지 파이프라인을 소유하는 Foreground Service.
@@ -172,7 +174,7 @@ class RoutingForegroundService : Service() {
             if (enabled && shell?.available?.value == true) {
                 sw.reconcile()
             } else if (!enabled) {
-                sw.restoreDefault()
+                restoreDefaultAndSync(sw, "real switch disabled")
             }
         }
     }
@@ -189,8 +191,29 @@ class RoutingForegroundService : Service() {
     /** UI 원복 버튼. WiFi 점수와 구형 S1 잔존물을 정리해 stock 기본망/테더링으로 복귀한다. */
     private fun applyTeardownFromUi() {
         val sw = switcher ?: return
+        DetectionState.updateRealSwitchEnabled(false)
         Log.i(TAG, "RESTORE_DEFAULT (UI 원복 버튼)")
-        serviceScope?.launch(Dispatchers.IO) { sw.restoreDefault() }
+        serviceScope?.launch(Dispatchers.IO) { restoreDefaultAndSync(sw, "UI restore") }
+    }
+
+    private suspend fun restoreDefaultAndSync(
+        sw: RootNetworkPreferenceSwitcher,
+        reason: String,
+    ) {
+        val warm = warmKeeper
+        val before = warm?.osDefaultPath?.value
+        val hadAppliedPreference = sw.applied.value != null
+        sw.restoreDefault()
+        val observed = if (warm != null && hadAppliedPreference) {
+            withTimeoutOrNull(RESTORE_SYNC_TIMEOUT_MS) {
+                warm.osDefaultPath.first { it != null && it != before }
+            } ?: warm.osDefaultPath.value
+        } else {
+            warm?.osDefaultPath?.value
+        }
+        if (!DetectionState.realSwitchEnabled.value) {
+            decisionAdapter?.synchronizeActivePath(observed, reason)
+        }
     }
 
     /** UI AUTO/MANUAL 토글 → FSM 모드 반영(§6.1). 서비스 미기동 시 무시. */
@@ -341,7 +364,7 @@ class RoutingForegroundService : Service() {
             onDecisionEvent = { e ->
                 diag?.log(DiagCategory.DECISION, if (e.dryRun) DiagLevel.INFO else DiagLevel.WARN, DiagFields.decision(e))
             },
-        ).also { it.start() }
+        )
 
         warmKeeper = warm
         collector = coll
@@ -391,12 +414,17 @@ class RoutingForegroundService : Service() {
 
         // ── 4) surface 점검 + 무조건 startup 원복/구형 S1 청소 + 선호 lease 워치독 ──
         scope.launch(Dispatchers.IO) {
-            val caps = checkPreferenceCapabilities(shell)
+            val caps = runCatching { checkPreferenceCapabilities(shell) }
+                .onFailure { diag?.logError("preference_capability_check", it) }
+                .getOrDefault(PreferenceCapabilities(false, false))
             capabilityHolder = caps
             DetectionState.updatePreferenceControlAvailable(caps.wifiScoreControl)
             Log.i(TAG, "기본망 surface — wifiScore=${caps.wifiScoreControl} ipRule=${caps.ipRuleInspection}")
             // 프로세스 재시작·업그레이드 때 실전환 토글과 무관하게 fail-open 상태부터 확립한다.
-            sw.prepare()
+            runCatching { sw.prepare() }
+                .onFailure { diag?.logError("preference_prepare", it) }
+            if (!isActive || !started) return@launch
+            dec.start()
             reconcileWatchdog(sw, shell)
         }
 
@@ -690,6 +718,7 @@ class RoutingForegroundService : Service() {
         private const val EXTRA_VERBOSE = "verbose"              // 진단 로거 verbose 여부
 
         private const val RECONCILE_TICK_MS = 1_000L             // §7.6 reconcile 워치독 1s 주기
+        private const val RESTORE_SYNC_TIMEOUT_MS = 2_000L
 
         fun start(context: Context) {
             val intent = Intent(context, RoutingForegroundService::class.java).apply {

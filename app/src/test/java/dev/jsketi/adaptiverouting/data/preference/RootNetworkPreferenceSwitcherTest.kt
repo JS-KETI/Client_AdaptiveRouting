@@ -11,9 +11,9 @@ import org.junit.Test
 
 class RootNetworkPreferenceSwitcherTest {
     private data class MutableFixtureState(
-        var defaultPath: NetworkPath = NetworkPath.WIFI,
+        var defaultPath: NetworkPath? = NetworkPath.WIFI,
         var now: Long = 0L,
-        var wifiSession: Long = 1L,
+        var wifiSession: Long? = 1L,
     )
 
     private data class Fixture(
@@ -22,7 +22,10 @@ class RootNetworkPreferenceSwitcherTest {
         val state: MutableFixtureState,
     )
 
-    private fun fixture(unboundProbe: () -> Boolean = { true }): Fixture {
+    private fun fixture(
+        unboundProbe: () -> Boolean = { true },
+        onWait: (MutableFixtureState) -> Unit = {},
+    ): Fixture {
         val state = MutableFixtureState()
         val shell = FakeRootShell { command ->
             when (command) {
@@ -63,7 +66,10 @@ class RootNetworkPreferenceSwitcherTest {
                 reapplyCooldownMs = 100L,
             ),
             nowMs = { state.now },
-            waitMs = { state.now += it },
+            waitMs = {
+                state.now += it
+                onWait(state)
+            },
         )
         return Fixture(switcher, shell, state)
     }
@@ -109,5 +115,58 @@ class RootNetworkPreferenceSwitcherTest {
 
         assertEquals(1, result.reapplied)
         assertEquals(before + 1, f.shell.executed.count { it == NetworkPreferenceCommands.forceCellular() })
+    }
+
+    @Test
+    fun `OS와 테더 제어면이 이미 셀룰러면 score 명령 없이 성공한다`() = runBlocking {
+        val f = fixture()
+        f.state.defaultPath = NetworkPath.CELLULAR
+
+        val result = f.switcher.apply(NetworkPath.CELLULAR, "natural failover")
+
+        assertEquals(PreferenceSwitchResult.SUCCESS, result)
+        assertEquals(NetworkPath.CELLULAR, f.switcher.applied.value)
+        assertEquals(0, f.shell.executed.count { it == NetworkPreferenceCommands.forceCellular() })
+        assertEquals(0, f.shell.executed.count { it.startsWith("nohup sh -c") })
+    }
+
+    @Test
+    fun `셀룰러 유지 중 WiFi가 사라지면 score를 재적용하지 않는다`() = runBlocking {
+        val f = fixture()
+        assertEquals(PreferenceSwitchResult.SUCCESS, f.switcher.apply(NetworkPath.CELLULAR, "test"))
+        val before = f.shell.executed.count { it == NetworkPreferenceCommands.forceCellular() }
+        f.state.wifiSession = null
+        f.state.now += 1_000L
+
+        val result = f.switcher.reconcile()
+
+        assertEquals(0, result.reapplied)
+        assertEquals(before, f.shell.executed.count { it == NetworkPreferenceCommands.forceCellular() })
+    }
+
+    @Test
+    fun `관리 중인 셀룰러 override가 있으면 이미 WiFi여도 reset한다`() = runBlocking {
+        val f = fixture()
+        assertEquals(PreferenceSwitchResult.SUCCESS, f.switcher.apply(NetworkPath.CELLULAR, "test"))
+        f.state.defaultPath = NetworkPath.WIFI
+        val before = f.shell.executed.count { it == NetworkPreferenceCommands.restoreDefault() }
+
+        val result = f.switcher.apply(NetworkPath.WIFI, "return")
+
+        assertEquals(PreferenceSwitchResult.SUCCESS, result)
+        assertEquals(before + 1, f.shell.executed.count { it == NetworkPreferenceCommands.restoreDefault() })
+    }
+
+    @Test
+    fun `WiFi 소실과 셀 기본망 콜백 사이에도 score 명령을 실행하지 않는다`() = runBlocking {
+        val f = fixture(onWait = { state -> state.defaultPath = NetworkPath.CELLULAR })
+        f.state.defaultPath = null
+        f.state.wifiSession = null
+
+        val result = f.switcher.apply(NetworkPath.CELLULAR, "abrupt wifi loss")
+
+        assertEquals(PreferenceSwitchResult.SUCCESS, result)
+        assertEquals(0, f.shell.executed.count { it == NetworkPreferenceCommands.forceCellular() })
+        assertEquals(0, f.shell.executed.count { it.startsWith("nohup sh -c") })
     }
 }

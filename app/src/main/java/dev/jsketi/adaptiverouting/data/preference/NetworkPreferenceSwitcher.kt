@@ -54,6 +54,8 @@ data class PreferenceCapabilities(
 data class PreferenceSwitchConfig(
     /** Pixel 8a 실측 전파 10~20초에 여유를 둔 검증 제한. */
     val verifyTimeoutMs: Long = 25_000L,
+    /** WiFi가 이미 소실된 경우 Android의 자연 셀룰러 전환 콜백을 기다리는 짧은 제한. */
+    val naturalFailoverWaitMs: Long = 3_000L,
     val verifyPollMs: Long = 500L,
     val rollbackTimeoutMs: Long = 8_000L,
     /** 프로세스 사망 시 root 백그라운드 작업이 점수를 원복하는 lease. */
@@ -74,6 +76,8 @@ sealed interface PreferenceSwitchEvent {
         val reason: String,
         val durationMs: Long,
         val tetherVerified: Boolean,
+        val commandApplied: Boolean = true,
+        val pcDataPlaneVerified: Boolean = false,
     ) : PreferenceSwitchEvent
     data class Failed(
         val target: NetworkPath,

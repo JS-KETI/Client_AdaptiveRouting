@@ -115,6 +115,14 @@ class RoutingDecisionAdapter(
         }
     }
 
+    /** 원복 직후 FSM의 논리 경로를 실제 OS 기본망에 맞춘다. */
+    fun synchronizeActivePath(path: NetworkPath?, reason: String) {
+        scope?.launch {
+            engine.synchronizeActivePath(path, nowMs(), reason)
+            publish()
+        } ?: Log.w(TAG, "synchronizeActivePath ignored — adapter not started")
+    }
+
     private suspend fun tickLoop() {
         while (currentCoroutineContext().isActive) {
             val input = buildInput()

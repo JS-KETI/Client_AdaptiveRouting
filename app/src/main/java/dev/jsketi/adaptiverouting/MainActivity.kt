@@ -283,14 +283,14 @@ private fun MainScreen(
         // 경로 2개 카드 (산출물 A §11 — 데이터 확인용, 와이어프레임 완성도 불요).
         PathCard(
             title = "WiFi",
-            active = fsm?.activePath == NetworkPath.WIFI,
+            active = osDefault == NetworkPath.WIFI,
             rawSignal = wifiRssiRaw?.let { "RSSI ${it} dBm" } ?: "RSSI n/a",
             quality = quality[NetworkPath.WIFI],
         )
         Spacer(Modifier.height(12.dp))
         PathCard(
             title = "셀룰러",
-            active = fsm?.activePath == NetworkPath.CELLULAR,
+            active = osDefault == NetworkPath.CELLULAR,
             rawSignal = cellRaw?.let { cellRawLabel(it) } ?: "RSRP n/a",
             quality = quality[NetworkPath.CELLULAR],
         )
@@ -496,7 +496,7 @@ private fun FsmCard(
             Text("전환 결정 (FSM)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
             MonoRow("상태", fsm?.let { phaseLabel(it) } ?: "-")
-            MonoRow("활성 경로", fsm?.activePath?.let { pathLabel(it) } ?: "-")
+            MonoRow("FSM 판단 경로", fsm?.activePath?.let { pathLabel(it) } ?: "-")
             if (fsm?.frozen == true) {
                 MonoRow("F7", "동결 (양경로 동시 타임아웃 — 라디오 백스톱만)")
             }
@@ -670,7 +670,7 @@ private fun PathCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = title + if (active) "  (기본)" else "",
+                    text = title + if (active) "  (OS 기본)" else "",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )

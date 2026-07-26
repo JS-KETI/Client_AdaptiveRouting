@@ -79,6 +79,7 @@ internal object DiagFields {
         is PreferenceSwitchEvent.Verified -> listOf(
             "type" to "Verified", "target" to ev.target.name, "iface" to ev.iface,
             "reason" to ev.reason, "durationMs" to ev.durationMs, "tetherVerified" to ev.tetherVerified,
+            "commandApplied" to ev.commandApplied, "pcDataPlaneVerified" to ev.pcDataPlaneVerified,
         )
         is PreferenceSwitchEvent.Failed -> listOf(
             "type" to "Failed", "target" to ev.target.name,

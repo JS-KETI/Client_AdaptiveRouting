@@ -283,14 +283,14 @@ private fun MainScreen(
         // 경로 2개 카드 (산출물 A §11 — 데이터 확인용, 와이어프레임 완성도 불요).
         PathCard(
             title = "WiFi",
-            active = osDefault == NetworkPath.WIFI,
+            active = fsm?.activePath == NetworkPath.WIFI,
             rawSignal = wifiRssiRaw?.let { "RSSI ${it} dBm" } ?: "RSSI n/a",
             quality = quality[NetworkPath.WIFI],
         )
         Spacer(Modifier.height(12.dp))
         PathCard(
             title = "셀룰러",
-            active = osDefault == NetworkPath.CELLULAR,
+            active = fsm?.activePath == NetworkPath.CELLULAR,
             rawSignal = cellRaw?.let { cellRawLabel(it) } ?: "RSRP n/a",
             quality = quality[NetworkPath.CELLULAR],
         )
@@ -670,7 +670,7 @@ private fun PathCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = title + if (active) "  (OS 기본)" else "",
+                    text = title + if (active) "  (앱 선택)" else "",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )

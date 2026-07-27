@@ -16,7 +16,8 @@ import kotlinx.coroutines.sync.withLock
  * `cmd wifi set-connected-score` 기반 기본망 선호 실행부.
  *
  * CELLULAR는 연결 WiFi 점수를 0으로 내려 셀이 이기게 하고, WIFI는 scorer override를 reset한다. 적용 뒤에는
- * ConnectivityManager 기본 콜백과 netd 우선순위 21000 테더 규칙을 함께 확인한다. 앱 소유 route/NAT는 만들지 않는다.
+ * ConnectivityManager 기본 콜백과 netd 우선순위 21000 테더 규칙을 함께 확인한다. 지원되는 루팅
+ * 기기에서는 netd 수렴 중에만 [TetherFastPath]를 사용하고 즉시 제거한다.
  */
 class RootNetworkPreferenceSwitcher(
     private val shell: RootShell,
@@ -30,6 +31,7 @@ class RootNetworkPreferenceSwitcher(
     private val capabilities: () -> PreferenceCapabilities,
     private val leaseFile: File,
     private val leasePathForRoot: String = leaseFile.absolutePath,
+    private val tetherFastPath: TetherFastPath = NoopTetherFastPath,
     private val config: PreferenceSwitchConfig = PreferenceSwitchConfig(),
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val waitMs: suspend (Long) -> Unit = { delay(it) },
@@ -50,6 +52,7 @@ class RootNetworkPreferenceSwitcher(
     private val reapplyTimes = ArrayDeque<Long>()
 
     override suspend fun prepare(): Boolean = mutex.withLock {
+        tetherFastPath.teardown()
         val reset = shell.exec(NetworkPreferenceCommands.restoreDefault())
         if (reset.ok) invalidateLease()
         val legacy = cleanupLegacy(tetherIface())
@@ -79,18 +82,26 @@ class RootNetworkPreferenceSwitcher(
         }
 
         if (target == NetworkPath.CELLULAR && wifiSessionId() == null) {
+            val fastPath = tetherFastPath.activate(target)
             val start = nowMs()
             val naturalFailover = verify(
                 target = target,
                 iface = iface,
-                timeoutMs = config.naturalFailoverWaitMs,
+                timeoutMs = if (fastPath.active) {
+                    config.verifyTimeoutMs
+                } else {
+                    config.naturalFailoverWaitMs
+                },
                 requireProbe = false,
             )
             if (naturalFailover.success) {
+                tetherFastPath.release()
                 return@withLock acceptConvergedWithoutCommand(
                     target, iface, reason, naturalFailover, nowMs() - start,
+                    fastPathUsed = fastPath.active,
                 )
             }
+            tetherFastPath.release()
             return@withLock fail(
                 target,
                 PreferenceSwitchResult.VERIFY_FAIL,
@@ -108,11 +119,13 @@ class RootNetworkPreferenceSwitcher(
         if (target == NetworkPath.CELLULAR && !armFailsafe()) {
             return@withLock fail(target, PreferenceSwitchResult.APPLY_FAIL, "failsafe lease 기동 실패")
         }
+        val fastPath = tetherFastPath.activate(target)
         val command = commandFor(target)
         val start = nowMs()
         val result = shell.exec(command)
         lastCommandMs = nowMs()
         if (!result.ok) {
+            tetherFastPath.release()
             return@withLock fail(target, PreferenceSwitchResult.APPLY_FAIL, "점수 명령 rc=${result.exitCode}")
         }
         desired = target
@@ -122,16 +135,19 @@ class RootNetworkPreferenceSwitcher(
 
         val verification = verify(target, iface, config.verifyTimeoutMs, requireProbe = true)
         if (verification.success) {
+            tetherFastPath.release()
             _applied.value = target
             if (target == NetworkPath.WIFI) invalidateLease()
             onEvent(
                 PreferenceSwitchEvent.Verified(
                     target, iface, reason, nowMs() - start, verification.tetherVerified,
+                    fastPathUsed = fastPath.active,
                 ),
             )
             return@withLock PreferenceSwitchResult.SUCCESS
         }
 
+        tetherFastPath.release()
         val rollbackVerified = rollback(previous)
         fail(
             target,
@@ -144,6 +160,7 @@ class RootNetworkPreferenceSwitcher(
 
     override suspend fun reconcile(): PreferenceReconcileResult = mutex.withLock {
         if (shell.available.value) cleanupLegacyIfNeeded()
+        tetherFastPath.reconcile()
         val target = desired ?: return@withLock PreferenceReconcileResult(0)
 
         val iface = targetIface(target)?.let {
@@ -194,6 +211,7 @@ class RootNetworkPreferenceSwitcher(
     }
 
     override suspend fun restoreDefault() = mutex.withLock {
+        tetherFastPath.teardown()
         desired = null
         _applied.value = null
         appliedWifiSession = null
@@ -249,6 +267,7 @@ class RootNetworkPreferenceSwitcher(
         reason: String,
         verification: Verification,
         durationMs: Long,
+        fastPathUsed: Boolean = false,
     ): PreferenceSwitchResult {
         desired = target
         appliedWifiSession = if (target == NetworkPath.CELLULAR) wifiSessionId() else null
@@ -265,6 +284,7 @@ class RootNetworkPreferenceSwitcher(
                 durationMs = durationMs,
                 tetherVerified = verification.tetherVerified,
                 commandApplied = false,
+                fastPathUsed = fastPathUsed,
             ),
         )
         return PreferenceSwitchResult.SUCCESS

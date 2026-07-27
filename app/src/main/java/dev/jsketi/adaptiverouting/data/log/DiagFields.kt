@@ -80,6 +80,7 @@ internal object DiagFields {
             "type" to "Verified", "target" to ev.target.name, "iface" to ev.iface,
             "reason" to ev.reason, "durationMs" to ev.durationMs, "tetherVerified" to ev.tetherVerified,
             "commandApplied" to ev.commandApplied, "pcDataPlaneVerified" to ev.pcDataPlaneVerified,
+            "fastPathUsed" to ev.fastPathUsed,
         )
         is PreferenceSwitchEvent.Failed -> listOf(
             "type" to "Failed", "target" to ev.target.name,
@@ -93,6 +94,10 @@ internal object DiagFields {
         )
         is PreferenceSwitchEvent.ReapplyStorm -> listOf("type" to "ReapplyStorm", "detail" to ev.detail)
         is PreferenceSwitchEvent.FailsafeArmed -> listOf("type" to "FailsafeArmed", "leaseMs" to ev.leaseMs)
+        is PreferenceSwitchEvent.FastPath -> listOf(
+            "type" to "FastPath", "state" to ev.state,
+            "target" to ev.target?.name, "detail" to ev.detail,
+        )
     }
 
     /** 기본망 전환 이벤트 → 레벨. */

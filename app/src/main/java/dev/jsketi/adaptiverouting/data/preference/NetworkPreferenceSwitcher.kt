@@ -6,8 +6,8 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * OS 기본망 선호 전환기.
  *
- * 앱이 별도 라우팅/NAT를 만들지 않고 ConnectivityService가 선택하는 기본망을 바꾼다. 따라서 폰 트래픽과
- * netd 스톡 테더링의 upstream·DNS·BPF 상태가 한 제어면에서 함께 이동한다.
+ * ConnectivityService 기본망을 바꾼 뒤 netd 테더링 upstream의 수렴을 검증한다. 지원되는
+ * 루팅 기기에서는 수렴 중에만 짧은 앱 소유 forwarding/NAT 브리지를 사용할 수 있다.
  */
 interface NetworkPreferenceSwitcher {
     /** 시작/마이그레이션 복구. 남은 WiFi 점수 override와 구형 table 900 규칙을 원복한다. */
@@ -78,6 +78,7 @@ sealed interface PreferenceSwitchEvent {
         val tetherVerified: Boolean,
         val commandApplied: Boolean = true,
         val pcDataPlaneVerified: Boolean = false,
+        val fastPathUsed: Boolean = false,
     ) : PreferenceSwitchEvent
     data class Failed(
         val target: NetworkPath,
@@ -88,5 +89,10 @@ sealed interface PreferenceSwitchEvent {
     data class Reapplied(val count: Int, val storm: Boolean, val detail: String) : PreferenceSwitchEvent
     data class ReapplyStorm(val detail: String) : PreferenceSwitchEvent
     data class FailsafeArmed(val leaseMs: Long) : PreferenceSwitchEvent
+    data class FastPath(
+        val state: String,
+        val target: NetworkPath?,
+        val detail: String,
+    ) : PreferenceSwitchEvent
     data object Restored : PreferenceSwitchEvent
 }

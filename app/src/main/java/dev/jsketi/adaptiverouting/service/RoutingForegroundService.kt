@@ -39,6 +39,8 @@ import dev.jsketi.adaptiverouting.data.preference.NetworkPreferenceCommands
 import dev.jsketi.adaptiverouting.data.preference.PreferenceCapabilities
 import dev.jsketi.adaptiverouting.data.preference.PreferenceSwitchEvent
 import dev.jsketi.adaptiverouting.data.preference.RootNetworkPreferenceSwitcher
+import dev.jsketi.adaptiverouting.data.preference.RootTetherFastPath
+import dev.jsketi.adaptiverouting.data.preference.TetherUpstream
 import dev.jsketi.adaptiverouting.data.root.SuRootShell
 import dev.jsketi.adaptiverouting.data.tether.TetherController
 import dev.jsketi.adaptiverouting.data.tether.TetherDetect
@@ -320,7 +322,28 @@ class RoutingForegroundService : Service() {
             }
         }
 
-        // ── 2) 기본망 선호 실행부 ── route/NAT를 만들지 않고 OS 기본망 + netd 테더 upstream을 검증한다.
+        // ── 2) 기본망 선호 실행부 ── netd 수렴 중에만 짧은 forwarding/NAT 브리지를 사용한다.
+        val tetherFastPath = RootTetherFastPath(
+            shell = shell,
+            tetherIface = { tc.tetherIface.value },
+            upstreamFor = { path ->
+                warm.linkPropsFor(path)?.let { properties ->
+                    properties.interfaceName?.let { iface ->
+                        val gateway = properties.routes
+                            .firstOrNull { route ->
+                                route.isDefaultRoute &&
+                                    route.hasGateway() &&
+                                    route.gateway is java.net.Inet4Address
+                            }
+                            ?.gateway
+                            ?.hostAddress
+                        TetherUpstream(iface, gateway)
+                    }
+                }
+            },
+            leaseFile = File(filesDir, "tether_fast_path.lease"),
+            onEvent = ::onPreferenceSwitchEvent,
+        )
         val sw = RootNetworkPreferenceSwitcher(
             shell = shell,
             targetIface = { path -> warm.linkPropsFor(path)?.interfaceName },
@@ -332,6 +355,7 @@ class RoutingForegroundService : Service() {
             wifiSessionId = { warm.wifiNetwork.value?.networkHandle },
             capabilities = { capabilityHolder },
             leaseFile = File(filesDir, "wifi_score_failsafe.lease"),
+            tetherFastPath = tetherFastPath,
             onEvent = ::onPreferenceSwitchEvent,
         )
         switcher = sw

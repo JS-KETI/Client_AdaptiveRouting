@@ -1,0 +1,369 @@
+package dev.jsketi.adaptiverouting.data.preference
+
+import android.util.Log
+import dev.jsketi.adaptiverouting.data.root.RootShell
+import dev.jsketi.adaptiverouting.domain.model.NetworkPath
+import java.io.File
+import java.util.UUID
+
+/**
+ * IPv4-only transition bridge for rooted devices with both tether offload layers disabled.
+ *
+ * Dormant preparation does not hook any built-in chain and does not install the capture rule.
+ * Activation links prepared chains first and installs one pref-20900 rule last. Releasing deletes
+ * that rule first, so every failure falls through to Android's stock pref-21000 tethering rule.
+ */
+class RootTetherFastPath(
+    private val shell: RootShell,
+    private val tetherIface: () -> String?,
+    private val upstreamFor: (NetworkPath) -> TetherUpstream?,
+    private val leaseFile: File,
+    private val leasePathForRoot: String = leaseFile.absolutePath,
+    private val config: Config = Config(),
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val onEvent: (PreferenceSwitchEvent) -> Unit = {},
+) : TetherFastPath {
+    data class Config(
+        val leaseMs: Long = 35_000L,
+        val leaseRefreshMs: Long = 5_000L,
+        val unavailableRetryMs: Long = 30_000L,
+    )
+
+    private data class Prepared(
+        val tether: String,
+        val wifi: TetherUpstream,
+        val cellular: TetherUpstream,
+    )
+
+    private var prepared: Prepared? = null
+    private var activeTarget: NetworkPath? = null
+    private var lastLeaseMs = 0L
+    private var lastGateCheckMs = Long.MIN_VALUE
+    private var lastGateFailure: String? = null
+    private var lastUnavailableDetail: String? = null
+
+    override suspend fun reconcile() {
+        val current = currentPreparedInputs()
+        if (current == null) {
+            val currentTether = validatedTetherIface()
+            if (currentTether == null || prepared?.tether != currentTether) {
+                if (prepared != null || activeTarget != null) teardown()
+            }
+            return
+        }
+        if (prepared != current) {
+            teardown()
+            prepareDormant(current)
+        }
+        if (activeTarget != null && nowMs() - lastLeaseMs >= config.leaseRefreshMs) {
+            armFailsafe(current.tether)
+        }
+    }
+
+    override suspend fun activate(target: NetworkPath): TetherFastPathActivation {
+        val inputs = activationInputs(target)
+            ?: return unavailable("tether or dual upstream is not ready")
+        offloadGate()?.let { return unavailable(it) }
+        if (prepared != inputs) {
+            teardown()
+            if (!prepareDormant(inputs)) {
+                return TetherFastPathActivation(false, lastUnavailableDetail ?: "prepare failed")
+            }
+        }
+        if (!armFailsafe(inputs.tether)) return unavailable("failsafe lease could not be armed")
+
+        val targetUpstream = when (target) {
+            NetworkPath.WIFI -> inputs.wifi
+            NetworkPath.CELLULAR -> inputs.cellular
+        }
+
+        // No capture rule exists while these objects are replaced/linked. Stock netd remains live.
+        unlinkActiveHooks()
+        deleteOwnedCaptureRules()
+        if (!shell.exec(TetherFastPathCommands.routeReplace(targetUpstream)).ok ||
+            !linkActiveHooks()
+        ) {
+            failOpenCleanup()
+            return unavailable("route or packet hooks could not be activated")
+        }
+
+        // Single cutover point. Everything needed by the target path already exists.
+        if (!shell.exec(TetherFastPathCommands.captureRuleAdd(inputs.tether)).ok) {
+            failOpenCleanup()
+            return unavailable("capture rule could not be installed")
+        }
+        if (!verifyActive(target, targetUpstream, inputs.tether)) {
+            failOpenCleanup()
+            return unavailable("capture rule verification failed")
+        }
+
+        activeTarget = target
+        onEvent(PreferenceSwitchEvent.FastPath("Activated", target, targetUpstream.iface))
+        return TetherFastPathActivation(true, "pref-${TetherFastPathCommands.CAPTURE_RULE_PRIORITY}")
+    }
+
+    override suspend fun release(): Boolean {
+        val hadActive = activeTarget != null
+        deleteOwnedCaptureRules()
+        unlinkActiveHooks()
+        activeTarget = null
+        invalidateLease()
+        val released = !ownedCaptureRulePresent()
+        if (hadActive) onEvent(PreferenceSwitchEvent.FastPath("Released", null, "netd fallback=$released"))
+        return released
+    }
+
+    override suspend fun teardown() {
+        release()
+        cleanupDormantObjects()
+        prepared = null
+    }
+
+    private suspend fun prepareDormant(inputs: Prepared): Boolean {
+        val gate = offloadGate()
+        if (gate != null) {
+            unavailable(gate)
+            return false
+        }
+
+        cleanupDormantObjects()
+        // Creation may report "already exists"; cleanup above makes that non-fatal.
+        shell.exec(TetherFastPathCommands.natCreate())
+        shell.exec(TetherFastPathCommands.forwardCreate())
+        shell.exec(TetherFastPathCommands.mssCreate())
+        shell.exec(TetherFastPathCommands.ipv6Create())
+
+        val commands = buildList {
+            add(TetherFastPathCommands.natFlush())
+            add(TetherFastPathCommands.natMasquerade(inputs.wifi.iface))
+            add(TetherFastPathCommands.natMasquerade(inputs.cellular.iface))
+            add(TetherFastPathCommands.forwardFlush())
+            listOf(inputs.wifi.iface, inputs.cellular.iface).distinct().forEach { upstream ->
+                add(TetherFastPathCommands.forwardOut(inputs.tether, upstream))
+                add(TetherFastPathCommands.forwardBack(inputs.tether, upstream))
+            }
+            add(TetherFastPathCommands.mssFlush())
+            add(TetherFastPathCommands.mssClamp(inputs.cellular.iface))
+            add(TetherFastPathCommands.ipv6Flush())
+            // During the short IPv4 bridge, reject IPv6 immediately so clients use IPv4 instead
+            // of waiting on a stale prefix belonging to the previous upstream.
+            add(TetherFastPathCommands.ipv6Reject(inputs.tether))
+        }
+        if (!execAll(commands)) {
+            cleanupDormantObjects()
+            unavailable("dormant chain preparation failed")
+            return false
+        }
+
+        prepared = inputs
+        lastUnavailableDetail = null
+        onEvent(
+            PreferenceSwitchEvent.FastPath(
+                "Prepared",
+                null,
+                "${inputs.tether}:${inputs.wifi.iface}/${inputs.cellular.iface}",
+            ),
+        )
+        return true
+    }
+
+    private suspend fun offloadGate(): String? {
+        val now = nowMs()
+        if (lastGateFailure != null &&
+            lastGateCheckMs != Long.MIN_VALUE &&
+            now - lastGateCheckMs < config.unavailableRetryMs
+        ) {
+            return lastGateFailure
+        }
+        lastGateCheckMs = now
+        val dump = shell.exec(TetherFastPathCommands.dumpsysTethering(), timeoutMs = 5_000L)
+        val failure = if (!dump.ok) {
+            "dumpsys tethering unavailable"
+        } else {
+            when (TetherOffloadParser.bpfState(dump.stdout)) {
+                TetherOffloadParser.BpfState.ENABLED ->
+                    "tether eBPF offload enabled; fast path refused"
+                TetherOffloadParser.BpfState.UNKNOWN ->
+                    "tether eBPF state unknown; fast path refused"
+                TetherOffloadParser.BpfState.DISABLED -> {
+                    val hardware = shell.exec(TetherFastPathCommands.hardwareOffloadSetting())
+                    if (!hardware.ok ||
+                        !TetherOffloadParser.hardwareOffloadDisabled(hardware.stdout)
+                    ) {
+                        "hardware tether offload is not disabled"
+                    } else {
+                        null
+                    }
+                }
+            }
+        }
+        lastGateFailure = failure
+        return failure
+    }
+
+    private suspend fun linkActiveHooks(): Boolean = execAll(
+        listOf(
+            TetherFastPathCommands.natLink(),
+            TetherFastPathCommands.forwardLink(),
+            TetherFastPathCommands.mssLink(),
+            TetherFastPathCommands.ipv6Link(),
+        ),
+    )
+
+    private suspend fun unlinkActiveHooks() {
+        // Exact jump deletion is fail-open and harmless when the hook is already absent.
+        shell.exec(TetherFastPathCommands.ipv6Unlink())
+        shell.exec(TetherFastPathCommands.mssUnlink())
+        shell.exec(TetherFastPathCommands.forwardUnlink())
+        shell.exec(TetherFastPathCommands.natUnlink())
+    }
+
+    private suspend fun cleanupDormantObjects() {
+        deleteOwnedCaptureRules()
+        unlinkActiveHooks()
+        shell.exec(TetherFastPathCommands.ipv6Flush())
+        shell.exec(TetherFastPathCommands.ipv6Delete())
+        shell.exec(TetherFastPathCommands.mssFlush())
+        shell.exec(TetherFastPathCommands.mssDelete())
+        shell.exec(TetherFastPathCommands.forwardFlush())
+        shell.exec(TetherFastPathCommands.forwardDelete())
+        shell.exec(TetherFastPathCommands.natFlush())
+        shell.exec(TetherFastPathCommands.natDelete())
+        shell.exec(TetherFastPathCommands.activeRouteFlush())
+        invalidateLease()
+    }
+
+    private suspend fun deleteOwnedCaptureRules() {
+        val rules = shell.exec(TetherFastPathCommands.ruleShow())
+        if (!rules.ok) return
+        NetworkPreferenceParsers.parseTetherRules(rules.stdout)
+            .filter {
+                it.priority == TetherFastPathCommands.CAPTURE_RULE_PRIORITY &&
+                    it.lookup == TetherFastPathCommands.ACTIVE_TABLE.toString()
+            }
+            .forEach { shell.exec(TetherFastPathCommands.captureRuleDelete(it.inputIface)) }
+    }
+
+    private suspend fun ownedCaptureRulePresent(): Boolean {
+        val rules = shell.exec(TetherFastPathCommands.ruleShow())
+        if (!rules.ok) return true
+        return NetworkPreferenceParsers.parseTetherRules(rules.stdout).any {
+            it.priority == TetherFastPathCommands.CAPTURE_RULE_PRIORITY &&
+                it.lookup == TetherFastPathCommands.ACTIVE_TABLE.toString()
+        }
+    }
+
+    private suspend fun verifyActive(
+        target: NetworkPath,
+        upstream: TetherUpstream,
+        tether: String,
+    ): Boolean {
+        val rules = shell.exec(TetherFastPathCommands.ruleShow())
+        if (!rules.ok) return false
+        val captureOk = NetworkPreferenceParsers.parseTetherRules(rules.stdout).any {
+            it.priority == TetherFastPathCommands.CAPTURE_RULE_PRIORITY &&
+                it.inputIface == tether &&
+                it.lookup == TetherFastPathCommands.ACTIVE_TABLE.toString()
+        }
+        if (!captureOk) return false
+        val routes = shell.exec(TetherFastPathCommands.activeRouteShow())
+        return routes.ok &&
+            NetworkPreferenceParsers.routeTableUsesPath(
+                routes.stdout,
+                target,
+                upstream.iface,
+            )
+    }
+
+    private suspend fun armFailsafe(tether: String): Boolean {
+        val token = UUID.randomUUID().toString().replace("-", "")
+        return runCatching {
+            leaseFile.parentFile?.mkdirs()
+            val result = shell.exec(
+                TetherFastPathCommands.armFailsafe(
+                    leasePathForRoot,
+                    token,
+                    config.leaseMs,
+                    tether,
+                ),
+            )
+            if (!result.ok) {
+                false
+            } else {
+                leaseFile.writeText(token, Charsets.US_ASCII)
+                lastLeaseMs = nowMs()
+                true
+            }
+        }.getOrElse {
+            Log.w(TAG, "fast-path failsafe arm failed: ${it.message}")
+            false
+        }
+    }
+
+    private suspend fun failOpenCleanup() {
+        deleteOwnedCaptureRules()
+        unlinkActiveHooks()
+        activeTarget = null
+        invalidateLease()
+    }
+
+    private fun currentPreparedInputs(): Prepared? {
+        val tether = validatedTetherIface() ?: return null
+        val wifi = validatedUpstream(NetworkPath.WIFI) ?: return null
+        val cellular = validatedUpstream(NetworkPath.CELLULAR) ?: return null
+        return Prepared(tether, wifi, cellular)
+    }
+
+    /**
+     * Keep the dual-leg snapshot across an abrupt loss callback. The selected target is always
+     * refreshed from current LinkProperties, so a stale interface is never activated.
+     */
+    private fun activationInputs(target: NetworkPath): Prepared? {
+        currentPreparedInputs()?.let { return it }
+        val snapshot = prepared ?: return null
+        val tether = validatedTetherIface() ?: return null
+        if (snapshot.tether != tether) return null
+        val targetUpstream = validatedUpstream(target) ?: return null
+        return when (target) {
+            NetworkPath.WIFI -> snapshot.copy(wifi = targetUpstream)
+            NetworkPath.CELLULAR -> snapshot.copy(cellular = targetUpstream)
+        }
+    }
+
+    private fun validatedTetherIface(): String? = tetherIface()?.let {
+        runCatching { NetworkPreferenceCommands.requireIface(it) }.getOrNull()
+    }
+
+    private fun validatedUpstream(path: NetworkPath): TetherUpstream? {
+        val upstream = upstreamFor(path) ?: return null
+        return runCatching {
+            TetherFastPathCommands.routeReplace(upstream)
+            upstream
+        }.getOrNull()
+    }
+
+    private suspend fun execAll(commands: List<String>): Boolean {
+        for (command in commands) {
+            if (!shell.exec(command).ok) return false
+        }
+        return true
+    }
+
+    private fun invalidateLease() {
+        runCatching { if (leaseFile.exists()) leaseFile.delete() }
+        lastLeaseMs = 0L
+    }
+
+    private fun unavailable(detail: String): TetherFastPathActivation {
+        if (detail != lastUnavailableDetail) {
+            onEvent(PreferenceSwitchEvent.FastPath("Unavailable", null, detail))
+            Log.w(TAG, detail)
+        }
+        lastUnavailableDetail = detail
+        return TetherFastPathActivation(false, detail)
+    }
+
+    companion object {
+        private const val TAG = "RootTetherFastPath"
+    }
+}

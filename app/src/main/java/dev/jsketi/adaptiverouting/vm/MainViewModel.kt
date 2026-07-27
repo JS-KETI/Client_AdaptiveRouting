@@ -25,6 +25,9 @@ class MainViewModel : ViewModel() {
     /** 경로별 품질(Estimator 출력). */
     val quality: StateFlow<Map<NetworkPath, PathQuality>> = DetectionState.quality
 
+    /** 실제 Android Network 핸들이 존재하는 경로. */
+    val availablePaths: StateFlow<Set<NetworkPath>> = DetectionState.availablePaths
+
     /** OS 기본 송신 경로. */
     val osDefaultPath: StateFlow<NetworkPath?> = DetectionState.osDefaultPath
 

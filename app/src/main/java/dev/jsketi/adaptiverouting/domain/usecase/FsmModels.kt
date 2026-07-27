@@ -28,6 +28,8 @@ enum class FsmPhase { INIT, WIFI_ACTIVE, CELL_ACTIVE, SWITCHING, SWITCH_FAILED, 
  *
  * @param phase     현 상태 단계.
  * @param activePath 현재 활성(논리) 경로 — *_ACTIVE 에서 유효, SWITCHING 중에는 전환 출발 경로.
+ * @param intendedPath 앱이 현재 테더링에 사용하려는 경로. 급사 전환 실행이 실패해도 사라진
+ *        [activePath]가 아니라 생존 목표 경로를 유지해 UI와 재시도 의도를 정확히 나타낸다.
  * @param switchingTo SWITCHING 중 목표 경로(아니면 null).
  * @param manual    MANUAL 모드 여부(상태와 직교, §6.1).
  * @param manualPath MANUAL 모드에서 사용자가 고정한 경로(manual=true 일 때 유효).
@@ -37,6 +39,7 @@ enum class FsmPhase { INIT, WIFI_ACTIVE, CELL_ACTIVE, SWITCHING, SWITCH_FAILED, 
 data class FsmState(
     val phase: FsmPhase,
     val activePath: NetworkPath?,
+    val intendedPath: NetworkPath?,
     val switchingTo: NetworkPath? = null,
     val manual: Boolean = false,
     val manualPath: NetworkPath? = null,

@@ -83,6 +83,19 @@ class RootTetherFastPathTest {
     }
 
     @Test
+    fun `first activation works with only the surviving cellular upstream`() = runBlocking {
+        val state = ShellState()
+        val shell = fastPathShell(state, bpfEnabled = false)
+        val fastPath = fastPath(shell) { path ->
+            if (path == NetworkPath.CELLULAR) CELLULAR else null
+        }
+
+        assertTrue(fastPath.activate(NetworkPath.CELLULAR).active)
+        assertTrue(state.captureInstalled)
+        assertTrue(state.routeIface == CELLULAR.iface)
+    }
+
+    @Test
     fun `enabled tether bpf refuses the app owned capture path`() = runBlocking {
         val state = ShellState()
         val shell = fastPathShell(state, bpfEnabled = true)

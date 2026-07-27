@@ -398,6 +398,16 @@ class RoutingForegroundService : Service() {
 
         // 컴포넌트 StateFlow → DetectionState 펌프(UI 공유).
         scope.launch { adp.quality.collect { DetectionState.updateQuality(it) } }
+        scope.launch {
+            warm.wifiNetwork.collect {
+                DetectionState.updatePathAvailable(NetworkPath.WIFI, it != null)
+            }
+        }
+        scope.launch {
+            warm.cellularNetwork.collect {
+                DetectionState.updatePathAvailable(NetworkPath.CELLULAR, it != null)
+            }
+        }
         scope.launch { warm.osDefaultPath.collect { DetectionState.updateOsDefaultPath(it) } }
         scope.launch { coll.latestWifiRssi.collect { DetectionState.updateWifiRssiRaw(it) } }
         scope.launch { coll.latestCellSummary.collect { DetectionState.updateCellSignalRaw(it) } }

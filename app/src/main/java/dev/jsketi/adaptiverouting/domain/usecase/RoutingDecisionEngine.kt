@@ -52,6 +52,7 @@ class RoutingDecisionEngine(
     // ── 상태 ──
     private var phase: FsmPhase = FsmPhase.INIT
     private var activePath: NetworkPath? = null
+    private var intendedPath: NetworkPath? = null
 
     // MANUAL 모드
     private var mode: Mode = Mode.Auto
@@ -86,6 +87,7 @@ class RoutingDecisionEngine(
         return FsmState(
             phase = phase,
             activePath = activePath,
+            intendedPath = intendedPath,
             switchingTo = null,   // SWITCHING 은 onTick 내에서 동기 처리되므로 tick 경계에는 노출되지 않음
             manual = manual,
             manualPath = manualPath,
@@ -104,6 +106,7 @@ class RoutingDecisionEngine(
     fun synchronizeActivePath(observedPath: NetworkPath?, nowMs: Long, reason: String) {
         val from = phase
         activePath = observedPath
+        intendedPath = observedPath
         phase = when (observedPath) {
             NetworkPath.WIFI -> FsmPhase.WIFI_ACTIVE
             NetworkPath.CELLULAR -> FsmPhase.CELL_ACTIVE
@@ -134,6 +137,7 @@ class RoutingDecisionEngine(
     fun setMode(newMode: Mode, nowMs: Long) {
         val old = mode
         mode = newMode
+        if (newMode is Mode.Manual) intendedPath = newMode.path
         resetTriggerTimers()
         when (newMode) {
             is Mode.Manual -> logTransition(
@@ -501,6 +505,7 @@ class RoutingDecisionEngine(
             )
         )
         phase = FsmPhase.SWITCHING
+        intendedPath = target
 
         // switchExecutor 호출(Phase 2 기본=가상 성공). Phase 3 에서 Switcher 로 교체.
         val ok = switchExecutor(decision)
@@ -509,6 +514,7 @@ class RoutingDecisionEngine(
             failAttempts = 0
             backoffUntilMs = 0L
             activePath = target
+            intendedPath = target
             phase = if (target == NetworkPath.WIFI) FsmPhase.WIFI_ACTIVE else FsmPhase.CELL_ACTIVE
             resetTriggerTimers()
             // R2: 전환 성공 후 억제창은 **항상** 설정(전환 종류 무관 — cold-start 스파이크 억제 목적, §6.4).
@@ -537,6 +543,11 @@ class RoutingDecisionEngine(
     /** 전환 실패 처리(§6.4·F1). 백오프·lockout·SWITCH_FAILED 상태 표기, 원경로 유지. */
     private fun handleSwitchFailure(input: FsmInput, decision: SwitchDecision) {
         val now = input.nowMs
+        // A failed quality-driven candidate returns to the still-live source. If the source handle
+        // has disappeared, however, the only valid routing intent is the surviving target.
+        intendedPath = activePath
+            ?.takeIf { snapshotFor(it, input).handlePresent }
+            ?: decision.target
         failAttempts++
         phase = FsmPhase.SWITCH_FAILED
         if (failAttempts >= config.maxAttempts) {
@@ -617,6 +628,7 @@ class RoutingDecisionEngine(
         val from = phase
         phase = newPhase
         activePath = newActive
+        intendedPath = newActive
         if (newPhase != FsmPhase.INIT) resetTriggerTimers()
         logEvent(
             DecisionEvent(

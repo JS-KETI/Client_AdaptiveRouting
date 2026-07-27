@@ -32,9 +32,14 @@ class RootTetherFastPath(
 
     private data class Prepared(
         val tether: String,
-        val wifi: TetherUpstream,
-        val cellular: TetherUpstream,
-    )
+        val wifi: TetherUpstream?,
+        val cellular: TetherUpstream?,
+    ) {
+        fun upstream(path: NetworkPath): TetherUpstream? = when (path) {
+            NetworkPath.WIFI -> wifi
+            NetworkPath.CELLULAR -> cellular
+        }
+    }
 
     private var prepared: Prepared? = null
     private var activeTarget: NetworkPath? = null
@@ -52,6 +57,24 @@ class RootTetherFastPath(
             }
             return
         }
+        // Keep the last dual-leg snapshot while one upstream is disappearing. Rebuilding here
+        // would discard the just-lost leg before the FSM can atomically select the survivor.
+        val previous = prepared
+        if (previous != null &&
+            previous.tether == current.tether &&
+            (current.wifi == null || current.cellular == null)
+        ) {
+            val selected = activeTarget
+            if (selected != null &&
+                current.upstream(selected) != null &&
+                current.upstream(selected) != previous.upstream(selected)
+            ) {
+                activate(selected)
+            } else if (selected != null && nowMs() - lastLeaseMs >= config.leaseRefreshMs) {
+                armFailsafe(current.tether)
+            }
+            return
+        }
         if (prepared != current) {
             val selected = activeTarget
             teardown()
@@ -66,19 +89,16 @@ class RootTetherFastPath(
 
     override suspend fun activate(target: NetworkPath): TetherFastPathActivation {
         val inputs = activationInputs(target)
-            ?: return unavailable("tether or dual upstream is not ready")
-        val targetUpstream = when (target) {
-            NetworkPath.WIFI -> inputs.wifi
-            NetworkPath.CELLULAR -> inputs.cellular
-        }
+            ?: return unavailable("tether or target upstream is not ready")
+        val targetUpstream = inputs.upstream(target)
+            ?: return unavailable("target upstream is not ready")
 
         val previousTarget = activeTarget
         if (previousTarget != null) {
-            val previousUpstream = when (previousTarget) {
-                NetworkPath.WIFI -> inputs.wifi
-                NetworkPath.CELLULAR -> inputs.cellular
-            }
-            if (verifyActive(previousTarget, previousUpstream, inputs.tether)) {
+            val previousUpstream = inputs.upstream(previousTarget)
+            if (previousUpstream != null &&
+                verifyActive(previousTarget, previousUpstream, inputs.tether)
+            ) {
                 if (!ensureFailsafe(inputs.tether)) {
                     return unavailable("failsafe lease could not be armed")
                 }
@@ -180,16 +200,18 @@ class RootTetherFastPath(
         shell.exec(TetherFastPathCommands.ipv6Create())
 
         val commands = buildList {
+            val upstreams = listOfNotNull(inputs.wifi, inputs.cellular)
             add(TetherFastPathCommands.natFlush())
-            add(TetherFastPathCommands.natMasquerade(inputs.wifi.iface))
-            add(TetherFastPathCommands.natMasquerade(inputs.cellular.iface))
+            upstreams.map { it.iface }.distinct().forEach { upstream ->
+                add(TetherFastPathCommands.natMasquerade(upstream))
+            }
             add(TetherFastPathCommands.forwardFlush())
-            listOf(inputs.wifi.iface, inputs.cellular.iface).distinct().forEach { upstream ->
+            upstreams.map { it.iface }.distinct().forEach { upstream ->
                 add(TetherFastPathCommands.forwardOut(inputs.tether, upstream))
                 add(TetherFastPathCommands.forwardBack(inputs.tether, upstream))
             }
             add(TetherFastPathCommands.mssFlush())
-            add(TetherFastPathCommands.mssClamp(inputs.cellular.iface))
+            inputs.cellular?.let { add(TetherFastPathCommands.mssClamp(it.iface)) }
             add(TetherFastPathCommands.ipv6Flush())
             // During the short IPv4 bridge, reject IPv6 immediately so clients use IPv4 instead
             // of waiting on a stale prefix belonging to the previous upstream.
@@ -207,7 +229,7 @@ class RootTetherFastPath(
             PreferenceSwitchEvent.FastPath(
                 "Prepared",
                 null,
-                "${inputs.tether}:${inputs.wifi.iface}/${inputs.cellular.iface}",
+                "${inputs.tether}:${inputs.wifi?.iface ?: "-"}/${inputs.cellular?.iface ?: "-"}",
             ),
         )
         return true
@@ -360,8 +382,9 @@ class RootTetherFastPath(
 
     private fun currentPreparedInputs(): Prepared? {
         val tether = validatedTetherIface() ?: return null
-        val wifi = validatedUpstream(NetworkPath.WIFI) ?: return null
-        val cellular = validatedUpstream(NetworkPath.CELLULAR) ?: return null
+        val wifi = validatedUpstream(NetworkPath.WIFI)
+        val cellular = validatedUpstream(NetworkPath.CELLULAR)
+        if (wifi == null && cellular == null) return null
         return Prepared(tether, wifi, cellular)
     }
 
@@ -370,7 +393,19 @@ class RootTetherFastPath(
      * refreshed from current LinkProperties, so a stale interface is never activated.
      */
     private fun activationInputs(target: NetworkPath): Prepared? {
-        currentPreparedInputs()?.let { return it }
+        currentPreparedInputs()?.let { current ->
+            if (current.upstream(target) != null) {
+                val snapshot = prepared
+                return if (snapshot != null && snapshot.tether == current.tether) {
+                    current.copy(
+                        wifi = current.wifi ?: snapshot.wifi,
+                        cellular = current.cellular ?: snapshot.cellular,
+                    )
+                } else {
+                    current
+                }
+            }
+        }
         val snapshot = prepared ?: return null
         val tether = validatedTetherIface() ?: return null
         if (snapshot.tether != tether) return null

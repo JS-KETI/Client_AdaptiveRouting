@@ -34,6 +34,10 @@ object DetectionState {
     /** 경로별 품질(Estimator 출력). */
     val quality: StateFlow<Map<NetworkPath, PathQuality>> = _quality.asStateFlow()
 
+    private val _availablePaths = MutableStateFlow<Set<NetworkPath>>(emptySet())
+    /** Android가 현재 제공하는 실제 Network 핸들이 있는 경로. */
+    val availablePaths: StateFlow<Set<NetworkPath>> = _availablePaths.asStateFlow()
+
     private val _osDefaultPath = MutableStateFlow<NetworkPath?>(null)
     /** OS 기본 송신 경로(WarmKeeper). */
     val osDefaultPath: StateFlow<NetworkPath?> = _osDefaultPath.asStateFlow()
@@ -103,6 +107,11 @@ object DetectionState {
 
     fun setRunning(v: Boolean) { _running.value = v }
     fun updateQuality(v: Map<NetworkPath, PathQuality>) { _quality.value = v }
+    fun updatePathAvailable(path: NetworkPath, available: Boolean) {
+        _availablePaths.update { current ->
+            if (available) current + path else current - path
+        }
+    }
     fun updateOsDefaultPath(v: NetworkPath?) { _osDefaultPath.value = v }
     fun updateWifiRssiRaw(v: Int?) { _wifiRssiRaw.value = v }
     fun updateCellSignalRaw(v: CellSignal?) { _cellSignalRaw.value = v }
@@ -142,6 +151,7 @@ object DetectionState {
     fun reset() {
         _running.value = false
         _quality.value = emptyMap()
+        _availablePaths.value = emptySet()
         _osDefaultPath.value = null
         _wifiRssiRaw.value = null
         _cellSignalRaw.value = null

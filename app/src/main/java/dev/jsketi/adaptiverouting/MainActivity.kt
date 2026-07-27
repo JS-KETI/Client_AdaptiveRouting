@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
                 val vm: MainViewModel = viewModel()
                 val running by vm.serviceRunning.collectAsState()
                 val quality by vm.quality.collectAsState()
+                val availablePaths by vm.availablePaths.collectAsState()
                 val osDefault by vm.osDefaultPath.collectAsState()
                 val wifiRssiRaw by vm.wifiRssiRaw.collectAsState()
                 val cellRaw by vm.cellSignalRaw.collectAsState()
@@ -103,6 +104,7 @@ class MainActivity : ComponentActivity() {
                     MainScreen(
                         running = running,
                         quality = quality,
+                        availablePaths = availablePaths,
                         osDefault = osDefault,
                         wifiRssiRaw = wifiRssiRaw,
                         cellRaw = cellRaw,
@@ -198,6 +200,7 @@ class MainActivity : ComponentActivity() {
 private fun MainScreen(
     running: Boolean,
     quality: Map<NetworkPath, PathQuality>,
+    availablePaths: Set<NetworkPath>,
     osDefault: NetworkPath?,
     wifiRssiRaw: Int?,
     cellRaw: CellSignal?,
@@ -283,16 +286,18 @@ private fun MainScreen(
         // 경로 2개 카드 (산출물 A §11 — 데이터 확인용, 와이어프레임 완성도 불요).
         PathCard(
             title = "WiFi",
-            active = fsm?.activePath == NetworkPath.WIFI,
+            active = fsm?.intendedPath == NetworkPath.WIFI,
+            available = NetworkPath.WIFI in availablePaths,
             rawSignal = wifiRssiRaw?.let { "RSSI ${it} dBm" } ?: "RSSI n/a",
-            quality = quality[NetworkPath.WIFI],
+            quality = quality[NetworkPath.WIFI].takeIf { NetworkPath.WIFI in availablePaths },
         )
         Spacer(Modifier.height(12.dp))
         PathCard(
             title = "셀룰러",
-            active = fsm?.activePath == NetworkPath.CELLULAR,
+            active = fsm?.intendedPath == NetworkPath.CELLULAR,
+            available = NetworkPath.CELLULAR in availablePaths,
             rawSignal = cellRaw?.let { cellRawLabel(it) } ?: "RSRP n/a",
-            quality = quality[NetworkPath.CELLULAR],
+            quality = quality[NetworkPath.CELLULAR].takeIf { NetworkPath.CELLULAR in availablePaths },
         )
 
         Spacer(Modifier.height(12.dp))
@@ -496,7 +501,10 @@ private fun FsmCard(
             Text("전환 결정 (FSM)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
             MonoRow("상태", fsm?.let { phaseLabel(it) } ?: "-")
-            MonoRow("FSM 판단 경로", fsm?.activePath?.let { pathLabel(it) } ?: "-")
+            MonoRow("앱 의도 경로", fsm?.intendedPath?.let { pathLabel(it) } ?: "-")
+            if (fsm?.activePath != fsm?.intendedPath) {
+                MonoRow("마지막 성공 경로", fsm?.activePath?.let { pathLabel(it) } ?: "-")
+            }
             if (fsm?.frozen == true) {
                 MonoRow("F7", "동결 (양경로 동시 타임아웃 — 라디오 백스톱만)")
             }
@@ -650,6 +658,7 @@ private fun DecisionLogCard(log: List<DecisionEvent>) {
 private fun PathCard(
     title: String,
     active: Boolean,
+    available: Boolean,
     rawSignal: String,
     quality: PathQuality?,
 ) {
@@ -670,7 +679,11 @@ private fun PathCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = title + if (active) "  (앱 선택)" else "",
+                    text = buildString {
+                        append(title)
+                        if (active) append("  (앱 선택)")
+                        if (!available) append("  (연결 없음)")
+                    },
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )
@@ -680,24 +693,28 @@ private fun PathCard(
                 )
             }
             Spacer(Modifier.height(8.dp))
-            // 원시 신호 + 추정 level(x̂)
-            MonoRow("원시", "$rawSignal   →   추정 ${fmt(quality?.level)}")
-            // v̂ 추세 화살표 + σ_v
-            MonoRow("추세 v̂", "${trendArrow(quality?.vel)} ${fmt(quality?.vel)} (σv ${fmt(quality?.sigmaV)})")
-            // τ (임계 도달 예측)
-            MonoRow(
-                "τ",
-                quality?.tauToThresholdS?.let { String.format(Locale.ROOT, "%.2f s — 전환 예정 가능", it) }
-                    ?: "도달 없음",
-            )
-            // detector 등급
-            MonoRow("detector", detectorLabel(quality?.detector))
-            // warmup 상태
-            MonoRow("워밍업", if (quality?.warmedUp == true) "완료" else "수렴 중")
-            // reasons (백스톱·예측 사유)
-            val reasons = quality?.reasons.orEmpty()
-            if (reasons.isNotEmpty()) {
-                MonoRow("사유", reasons.joinToString(", "))
+            if (!available) {
+                MonoRow("상태", "OS 네트워크 핸들 없음 — 과거 품질 숨김")
+            } else {
+                // 원시 신호 + 추정 level(x̂)
+                MonoRow("원시", "$rawSignal   →   추정 ${fmt(quality?.level)}")
+                // v̂ 추세 화살표 + σ_v
+                MonoRow("추세 v̂", "${trendArrow(quality?.vel)} ${fmt(quality?.vel)} (σv ${fmt(quality?.sigmaV)})")
+                // τ (임계 도달 예측)
+                MonoRow(
+                    "τ",
+                    quality?.tauToThresholdS?.let { String.format(Locale.ROOT, "%.2f s — 전환 예정 가능", it) }
+                        ?: "도달 없음",
+                )
+                // detector 등급
+                MonoRow("detector", detectorLabel(quality?.detector))
+                // warmup 상태
+                MonoRow("워밍업", if (quality?.warmedUp == true) "완료" else "수렴 중")
+                // reasons (백스톱·예측 사유)
+                val reasons = quality?.reasons.orEmpty()
+                if (reasons.isNotEmpty()) {
+                    MonoRow("사유", reasons.joinToString(", "))
+                }
             }
         }
     }

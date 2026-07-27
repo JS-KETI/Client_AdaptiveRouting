@@ -410,6 +410,24 @@ class RoutingDecisionEngineTest {
         assertEquals("lockout 만료 후 재시도", 4, failCount)
     }
 
+    @Test
+    fun `활성 WiFi 급사 전환 실패 중에도 앱 의도는 생존 셀룰러를 가리킨다`() {
+        val e = RoutingDecisionEngine(cfg, {}, { false })
+        e.onTick(input(0L, snap(), snap()))
+
+        e.onTick(
+            input(
+                500L,
+                wifi = snap(handle = false),
+                cell = snap(handle = true),
+            ),
+        )
+
+        assertEquals(FsmPhase.SWITCH_FAILED, e.state().phase)
+        assertEquals(NetworkPath.WIFI, e.state().activePath)
+        assertEquals(NetworkPath.CELLULAR, e.state().intendedPath)
+    }
+
     // ────────────────────────── 추가: 억제창 (§6.4) ──────────────────────────
 
     @Test

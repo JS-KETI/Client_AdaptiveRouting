@@ -86,14 +86,6 @@ internal object DiagFields {
             "type" to "Failed", "target" to ev.target.name,
             "result" to ev.result.name, "detail" to ev.detail,
         )
-        is PreferenceSwitchEvent.RolledBack -> listOf(
-            "type" to "RolledBack", "to" to ev.to?.name, "verified" to ev.verified,
-        )
-        is PreferenceSwitchEvent.Reapplied -> listOf(
-            "type" to "Reapplied", "count" to ev.count, "storm" to ev.storm, "detail" to ev.detail,
-        )
-        is PreferenceSwitchEvent.ReapplyStorm -> listOf("type" to "ReapplyStorm", "detail" to ev.detail)
-        is PreferenceSwitchEvent.FailsafeArmed -> listOf("type" to "FailsafeArmed", "leaseMs" to ev.leaseMs)
         is PreferenceSwitchEvent.FastPath -> listOf(
             "type" to "FastPath", "state" to ev.state,
             "target" to ev.target?.name, "detail" to ev.detail,
@@ -102,7 +94,7 @@ internal object DiagFields {
 
     /** 기본망 전환 이벤트 → 레벨. */
     fun switchLevel(ev: PreferenceSwitchEvent): DiagLevel = when (ev) {
-        is PreferenceSwitchEvent.Failed, is PreferenceSwitchEvent.ReapplyStorm -> DiagLevel.WARN
+        is PreferenceSwitchEvent.Failed -> DiagLevel.WARN
         is PreferenceSwitchEvent.Prepared -> if (ev.ok) DiagLevel.INFO else DiagLevel.WARN
         else -> DiagLevel.INFO
     }

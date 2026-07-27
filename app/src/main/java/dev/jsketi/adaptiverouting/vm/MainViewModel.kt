@@ -60,7 +60,7 @@ class MainViewModel : ViewModel() {
     /** 실전환(root) 활성 토글(기본 OFF=dry-run). */
     val realSwitchEnabled: StateFlow<Boolean> = DetectionState.realSwitchEnabled
 
-    /** 기기의 `cmd wifi` 기본망 선호 surface 지원 여부. */
+    /** 기기의 root policy-routing surface 지원 여부. */
     val preferenceControlAvailable: StateFlow<Boolean> = DetectionState.preferenceControlAvailable
 
     // ── 진단 로깅 (지침 — verbose 토글 + 로그 사용량) ──

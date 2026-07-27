@@ -26,7 +26,6 @@ class RootTetherFastPathTest {
         assertTrue(fastPath.activate(NetworkPath.CELLULAR).active)
         val activation = shell.executed.drop(start)
 
-        assertTrue(activation.contains(TetherFastPathCommands.natCreate()))
         assertTrue(
             activation.indexOfFirst { it == TetherFastPathCommands.routeReplace(CELLULAR) } <
                 activation.indexOfFirst { it == TetherFastPathCommands.captureRuleAdd(TETHER) },
@@ -43,6 +42,25 @@ class RootTetherFastPathTest {
             release.indexOfFirst { it == TetherFastPathCommands.captureRuleDelete(TETHER) } <
                 release.indexOfFirst { it == TetherFastPathCommands.ipv6Unlink() },
         )
+    }
+
+    @Test
+    fun `active tether path switches by replacing only the captured route`() = runBlocking {
+        val state = ShellState()
+        val shell = fastPathShell(state, bpfEnabled = false)
+        val fastPath = fastPath(shell)
+        fastPath.reconcile()
+        assertTrue(fastPath.activate(NetworkPath.CELLULAR).active)
+        val start = shell.executed.size
+
+        assertTrue(fastPath.activate(NetworkPath.WIFI).active)
+        val switching = shell.executed.drop(start)
+
+        assertTrue(switching.contains(TetherFastPathCommands.routeReplace(WIFI)))
+        assertFalse(switching.contains(TetherFastPathCommands.captureRuleDelete(TETHER)))
+        assertFalse(switching.contains(TetherFastPathCommands.captureRuleAdd(TETHER)))
+        assertFalse(switching.contains(TetherFastPathCommands.natCreate()))
+        assertFalse(switching.any { it.startsWith("nohup sh -c") })
     }
 
     @Test

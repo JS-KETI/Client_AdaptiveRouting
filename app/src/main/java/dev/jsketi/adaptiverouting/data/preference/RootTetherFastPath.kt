@@ -10,8 +10,9 @@ import java.util.UUID
  * IPv4-only transition bridge for rooted devices with both tether offload layers disabled.
  *
  * Dormant preparation does not hook any built-in chain and does not install the capture rule.
- * Activation links prepared chains first and installs one pref-20900 rule last. Releasing deletes
- * that rule first, so every failure falls through to Android's stock pref-21000 tethering rule.
+ * First activation links prepared chains and installs one pref-20900 rule last. Later switches
+ * replace table 900's default route while capture remains installed. Releasing deletes capture
+ * first, so every failure falls through to Android's stock pref-21000 tethering rule.
  */
 class RootTetherFastPath(
     private val shell: RootShell,
@@ -52,8 +53,11 @@ class RootTetherFastPath(
             return
         }
         if (prepared != current) {
+            val selected = activeTarget
             teardown()
-            prepareDormant(current)
+            if (prepareDormant(current) && selected != null) {
+                activate(selected)
+            }
         }
         if (activeTarget != null && nowMs() - lastLeaseMs >= config.leaseRefreshMs) {
             armFailsafe(current.tether)
@@ -63,42 +67,85 @@ class RootTetherFastPath(
     override suspend fun activate(target: NetworkPath): TetherFastPathActivation {
         val inputs = activationInputs(target)
             ?: return unavailable("tether or dual upstream is not ready")
-        // Android tethering may rebuild iptables and remove dormant app chains while changing its
-        // upstream. Recreate them immediately before cutover even when the logical snapshot did
-        // not change; the final capture rule is still installed only after this succeeds.
-        if (!prepareDormant(inputs)) {
-            return TetherFastPathActivation(false, lastUnavailableDetail ?: "prepare failed")
-        }
-        if (!armFailsafe(inputs.tether)) return unavailable("failsafe lease could not be armed")
-
         val targetUpstream = when (target) {
             NetworkPath.WIFI -> inputs.wifi
             NetworkPath.CELLULAR -> inputs.cellular
         }
 
-        // No capture rule exists while these objects are replaced/linked. Stock netd remains live.
-        unlinkActiveHooks()
-        deleteOwnedCaptureRules()
-        if (!shell.exec(TetherFastPathCommands.routeReplace(targetUpstream)).ok ||
-            !linkActiveHooks()
-        ) {
-            failOpenCleanup()
-            return unavailable("route or packet hooks could not be activated")
+        val previousTarget = activeTarget
+        if (previousTarget != null) {
+            val previousUpstream = when (previousTarget) {
+                NetworkPath.WIFI -> inputs.wifi
+                NetworkPath.CELLULAR -> inputs.cellular
+            }
+            if (verifyActive(previousTarget, previousUpstream, inputs.tether)) {
+                if (!ensureFailsafe(inputs.tether)) {
+                    return unavailable("failsafe lease could not be armed")
+                }
+                if (previousTarget == target) {
+                    return TetherFastPathActivation(true, "pref-${TetherFastPathCommands.CAPTURE_RULE_PRIORITY}")
+                }
+
+                // The capture rule already points at table 900. Replacing its default route is the
+                // only cutover operation; NAT/FORWARD contain both upstreams.
+                if (shell.exec(TetherFastPathCommands.routeReplace(targetUpstream)).ok &&
+                    verifyActive(target, targetUpstream, inputs.tether)
+                ) {
+                    activeTarget = target
+                    onEvent(PreferenceSwitchEvent.FastPath("Activated", target, targetUpstream.iface))
+                    return TetherFastPathActivation(
+                        true,
+                        "pref-${TetherFastPathCommands.CAPTURE_RULE_PRIORITY}",
+                    )
+                }
+
+                // Keep the previously verified tether path if the candidate route cannot commit.
+                shell.exec(TetherFastPathCommands.routeReplace(previousUpstream))
+                verifyActive(previousTarget, previousUpstream, inputs.tether)
+                return unavailable("target route could not be committed; previous path retained")
+            }
+            // Android may have rebuilt tethering chains. Recreate our complete path below.
+            activeTarget = null
         }
 
-        // Single cutover point. Everything needed by the target path already exists.
-        if (!shell.exec(TetherFastPathCommands.captureRuleAdd(inputs.tether)).ok) {
-            failOpenCleanup()
-            return unavailable("capture rule could not be installed")
+        if (prepared != inputs && !prepareDormant(inputs)) {
+            return TetherFastPathActivation(false, lastUnavailableDetail ?: "prepare failed")
         }
-        if (!verifyActive(target, targetUpstream, inputs.tether)) {
-            failOpenCleanup()
-            return unavailable("capture rule verification failed")
+        if (!ensureFailsafe(inputs.tether)) return unavailable("failsafe lease could not be armed")
+
+        if (!activatePrepared(target, targetUpstream, inputs.tether)) {
+            // Stock Android sometimes removes even unhooked custom chains while changing tether
+            // upstream. Rebuild once at the point of use, then retry.
+            if (!prepareDormant(inputs) ||
+                !ensureFailsafe(inputs.tether) ||
+                !activatePrepared(target, targetUpstream, inputs.tether)
+            ) {
+                return unavailable("route or packet hooks could not be activated")
+            }
         }
 
         activeTarget = target
         onEvent(PreferenceSwitchEvent.FastPath("Activated", target, targetUpstream.iface))
         return TetherFastPathActivation(true, "pref-${TetherFastPathCommands.CAPTURE_RULE_PRIORITY}")
+    }
+
+    private suspend fun activatePrepared(
+        target: NetworkPath,
+        targetUpstream: TetherUpstream,
+        tether: String,
+    ): Boolean {
+        // No capture rule exists while a missing/stale path is rebuilt. Stock netd remains live.
+        deleteOwnedCaptureRules()
+        unlinkActiveHooks()
+        if (!shell.exec(TetherFastPathCommands.routeReplace(targetUpstream)).ok ||
+            !linkActiveHooks() ||
+            !shell.exec(TetherFastPathCommands.captureRuleAdd(tether)).ok ||
+            !verifyActive(target, targetUpstream, tether)
+        ) {
+            failOpenCleanup()
+            return false
+        }
+        return true
     }
 
     override suspend fun release(): Boolean {
@@ -297,6 +344,11 @@ class RootTetherFastPath(
             Log.w(TAG, "fast-path failsafe arm failed: ${it.message}")
             false
         }
+    }
+
+    private suspend fun ensureFailsafe(tether: String): Boolean {
+        if (lastLeaseMs != 0L && nowMs() - lastLeaseMs < config.leaseRefreshMs) return true
+        return armFailsafe(tether)
     }
 
     private suspend fun failOpenCleanup() {

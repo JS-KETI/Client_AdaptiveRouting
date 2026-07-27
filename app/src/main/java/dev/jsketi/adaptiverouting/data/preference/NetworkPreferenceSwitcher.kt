@@ -45,26 +45,11 @@ data class PreferenceReconcileResult(
 
 /** 기기에서 확인한 실행·검증 surface. */
 data class PreferenceCapabilities(
-    val wifiScoreControl: Boolean,
     val ipRuleInspection: Boolean,
 ) {
-    val canSwitch: Boolean get() = wifiScoreControl
+    /** Tether routing depends on policy routing, not the OEM Wi-Fi score debug surface. */
+    val canSwitch: Boolean get() = ipRuleInspection
 }
-
-data class PreferenceSwitchConfig(
-    /** Pixel 8a 실측 전파 10~20초에 여유를 둔 검증 제한. */
-    val verifyTimeoutMs: Long = 25_000L,
-    /** WiFi가 이미 소실된 경우 Android의 자연 셀룰러 전환 콜백을 기다리는 짧은 제한. */
-    val naturalFailoverWaitMs: Long = 3_000L,
-    val verifyPollMs: Long = 500L,
-    val rollbackTimeoutMs: Long = 8_000L,
-    /** 프로세스 사망 시 root 백그라운드 작업이 점수를 원복하는 lease. */
-    val failsafeLeaseMs: Long = 60_000L,
-    val failsafeRefreshMs: Long = 30_000L,
-    val reapplyCooldownMs: Long = 5_000L,
-    val stormWindowMs: Long = 60_000L,
-    val stormThreshold: Int = 10,
-)
 
 /** SWITCH 진단 이벤트. 실기기에서 전파 지연과 실패 원인을 재구성할 수 있는 최소 필드를 남긴다. */
 sealed interface PreferenceSwitchEvent {
@@ -85,10 +70,6 @@ sealed interface PreferenceSwitchEvent {
         val result: PreferenceSwitchResult,
         val detail: String,
     ) : PreferenceSwitchEvent
-    data class RolledBack(val to: NetworkPath?, val verified: Boolean) : PreferenceSwitchEvent
-    data class Reapplied(val count: Int, val storm: Boolean, val detail: String) : PreferenceSwitchEvent
-    data class ReapplyStorm(val detail: String) : PreferenceSwitchEvent
-    data class FailsafeArmed(val leaseMs: Long) : PreferenceSwitchEvent
     data class FastPath(
         val state: String,
         val target: NetworkPath?,

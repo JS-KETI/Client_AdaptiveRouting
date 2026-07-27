@@ -217,7 +217,7 @@ private fun MainScreen(
     onStop: () -> Unit,
     onSetMode: (NetworkPath?) -> Unit,   // null=AUTO, WIFI/CELLULAR=MANUAL 고정
     onSetRealSwitch: (Boolean) -> Unit,  // 실전환(root) 토글
-    onTeardown: () -> Unit,              // 원복(Android 기본 scorer 복구)
+    onTeardown: () -> Unit,              // 앱 소유 tether routing 원복
     onSetVerbose: (Boolean) -> Unit,     // 진단 verbose 토글
     onExportZip: () -> Unit,             // 로그 내보내기(zip)
     onExportCsv: () -> Unit,             // CSV 내보내기(튜닝용)
@@ -531,12 +531,12 @@ private fun FsmCard(
 }
 
 /**
- * root·직접 기본망 전환 제어 카드 (산출물 A §7·§11).
+ * root·USB 테더링 경로 전환 제어 카드.
  *
  * - root 상태 배너: 미확보 시 "모니터 전용 모드"(F6) 경고.
- * - 실전환(root) 토글: 기본 OFF(dry-run). ON 시 OS 기본망 선호를 실제 전환한다.
- * - applied 경로·reapplyCount·score 명령 지원 여부·재적용 폭풍 경고 표시.
- * - 원복 버튼: WiFi scorer override를 reset해 stock 기본망/테더링으로 복귀한다.
+ * - 실전환(root) 토글: 기본 OFF(dry-run). ON 시 tether 입력만 앱 정책 경로로 보낸다.
+ * - 휴대폰의 Android 기본망과 Wi-Fi score는 정상 전환에서 변경하지 않는다.
+ * - 원복 버튼: 앱 소유 capture/NAT/FORWARD를 제거해 stock 테더링으로 복귀한다.
  */
 @Composable
 private fun RootControlCard(
@@ -552,7 +552,7 @@ private fun RootControlCard(
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
-            Text("기본망 전환 (root·직접 폴백)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("USB 테더링 경로 전환 (root)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
 
             // root 상태 배너 (F6 모니터 전용).
@@ -568,7 +568,7 @@ private fun RootControlCard(
             MonoRow("적용 경로", appliedPath?.let { pathLabel(it) } ?: "미적용 (기본 선택)")
             MonoRow("재적용", "$reapplyCount 회")
             if (!preferenceControlAvailable) {
-                MonoRow("기본망 제어", "cmd wifi score 명령 미지원")
+                MonoRow("테더 경로 제어", "ip policy routing 미지원")
             }
             if (reapplyStorm) {
                 Text(
@@ -581,14 +581,14 @@ private fun RootControlCard(
 
             Spacer(Modifier.height(8.dp))
 
-            // 실전환(root) 활성화 토글 (기본 OFF=dry-run, 안전한 실기기 테스트 절차).
+            // 테더 경로 제어 활성화 토글 (기본 OFF=dry-run).
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "직접 기본망 전환 활성화",
+                    text = "USB 테더 경로 제어 활성화",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Switch(
@@ -599,7 +599,7 @@ private fun RootControlCard(
             }
             Text(
                 text = if (realSwitchEnabled) {
-                    "Android 기본망을 직접 바꿉니다. 외부 IP가 달라질 수 있어 기존 TCP 세션 보존은 보장하지 않습니다."
+                    "휴대폰 기본망은 유지하고 PC의 USB 테더 트래픽만 선택 경로로 보냅니다. 경로별 외부 IP가 달라 기존 TCP 세션은 재수립될 수 있습니다."
                 } else {
                     "dry-run — 결정만 로깅하고 실제 전환은 하지 않습니다."
                 },
@@ -609,12 +609,12 @@ private fun RootControlCard(
 
             Spacer(Modifier.height(8.dp))
 
-            // 원복 버튼 — Android 기본 scorer 복구.
+            // 원복 버튼 — 앱 소유 tether capture 제거.
             OutlinedButton(
                 onClick = onTeardown,
                 enabled = running && rootAvailable,
             ) {
-                Text("원복 (기본망 선택 복구)")
+                Text("원복 (Android 기본 테더링)")
             }
         }
     }

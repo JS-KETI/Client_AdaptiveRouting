@@ -67,12 +67,12 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 전환 실행부와 감지 파이프라인을 소유하는 Foreground Service.
  *
  * ## 시작 시퀀스
- * RootShell 확보 → `cmd wifi` surface 점검·stale override 원복 → WarmKeeper → Collector → Prober →
- * Adapter(Estimator) → FSM(DecisionAdapter) → 기본망 선호 reconcile 워치독. root 실패 시 **모니터 전용 모드**:
+ * RootShell 확보 → policy-routing surface 점검·구형 override 마이그레이션 → WarmKeeper → Collector → Prober →
+ * Adapter(Estimator) → FSM(DecisionAdapter) → tether policy reconcile 워치독. root 실패 시 **모니터 전용 모드**:
  * 감지·판정·로깅은 지속하고 전환만 불가하며 UI 배너를 띄운다.
  *
  * ## 종료 시퀀스
- * FSM 정지 → WiFi scorer reset·구형 S1 규칙 청소 → 나머지 역순.
+ * FSM 정지 → 앱 소유 tether 규칙·구형 S1 규칙 청소 → 나머지 역순.
  *
  * 감지·전환 산출물은 [DetectionState](companion StateFlow)로 UI 에 공유한다(방식 선택 근거는 DetectionState 주석).
  */
@@ -100,13 +100,13 @@ class RoutingForegroundService : Service() {
     // 감지 시작/중지와 독립(LIFECYCLE·ERROR 는 서비스 생성 시점부터 기록). 실전환 셸 래핑·SAMPLE 펌프에 사용.
     private var diag: DiagLogger? = null
 
-    // OS 기본망 선호 전환 컴포넌트.
+    // OS 기본망과 독립된 tether 경로 전환 컴포넌트.
     private var rootShell: SuRootShell? = null
     private var switcher: RootNetworkPreferenceSwitcher? = null
-    // 테더(PC) 감시. 새 실행부는 iface를 netd pref 21000 upstream 검증에만 사용한다.
+    // 테더(PC) 감시. iface는 앱 소유 pref-20900 capture의 입력 조건으로 사용한다.
     private var tetherController: TetherController? = null
     @Volatile private var capabilityHolder =
-        PreferenceCapabilities(wifiScoreControl = false, ipRuleInspection = false)
+        PreferenceCapabilities(ipRuleInspection = false)
 
     @Volatile private var started = false
 
@@ -160,7 +160,7 @@ class RoutingForegroundService : Service() {
         return START_STICKY
     }
 
-    /** UI 실전환 토글. OFF는 즉시 WiFi score override를 reset해 Android 기본 선택으로 복귀한다. */
+    /** UI 실전환 토글. OFF는 앱 소유 tether capture를 제거한다. */
     private fun applyRealSwitchFromIntent(intent: Intent) {
         val enabled = intent.getBooleanExtra(EXTRA_REAL_SWITCH, false)
         DetectionState.updateRealSwitchEnabled(enabled)
@@ -190,7 +190,7 @@ class RoutingForegroundService : Service() {
         Log.i(TAG, "SET_VERBOSE → $v")
     }
 
-    /** UI 원복 버튼. WiFi 점수와 구형 S1 잔존물을 정리해 stock 기본망/테더링으로 복귀한다. */
+    /** UI 원복 버튼. 앱 소유 규칙과 구형 S1 잔존물을 정리해 stock 테더링으로 복귀한다. */
     private fun applyTeardownFromUi() {
         val sw = switcher ?: return
         DetectionState.updateRealSwitchEnabled(false)
@@ -322,7 +322,7 @@ class RoutingForegroundService : Service() {
             }
         }
 
-        // ── 2) 기본망 선호 실행부 ── netd 수렴 중에만 짧은 forwarding/NAT 브리지를 사용한다.
+        // ── 2) tether 경로 실행부 ── 휴대폰 기본망과 독립된 forwarding/NAT를 유지한다.
         val tetherFastPath = RootTetherFastPath(
             shell = shell,
             tetherIface = { tc.tetherIface.value },
@@ -349,10 +349,7 @@ class RoutingForegroundService : Service() {
             targetIface = { path -> warm.linkPropsFor(path)?.interfaceName },
             handlePresent = { path -> warm.networkFor(path) != null },
             boundProbeOk = { path -> prb.probeOnce(path).let { !it.timeout && it.rttMs != null } },
-            unboundProbeOk = { path -> prb.probeUnbound(path).let { !it.timeout && it.rttMs != null } },
-            osDefaultPath = { warm.osDefaultPath.value },
             tetherIface = { tc.tetherIface.value },
-            wifiSessionId = { warm.wifiNetwork.value?.networkHandle },
             capabilities = { capabilityHolder },
             leaseFile = File(filesDir, "wifi_score_failsafe.lease"),
             tetherFastPath = tetherFastPath,
@@ -440,10 +437,10 @@ class RoutingForegroundService : Service() {
         scope.launch(Dispatchers.IO) {
             val caps = runCatching { checkPreferenceCapabilities(shell) }
                 .onFailure { diag?.logError("preference_capability_check", it) }
-                .getOrDefault(PreferenceCapabilities(false, false))
+                .getOrDefault(PreferenceCapabilities(false))
             capabilityHolder = caps
-            DetectionState.updatePreferenceControlAvailable(caps.wifiScoreControl)
-            Log.i(TAG, "기본망 surface — wifiScore=${caps.wifiScoreControl} ipRule=${caps.ipRuleInspection}")
+            DetectionState.updatePreferenceControlAvailable(caps.ipRuleInspection)
+            Log.i(TAG, "tether routing surface — ipRule=${caps.ipRuleInspection}")
             // 프로세스 재시작·업그레이드 때 실전환 토글과 무관하게 fail-open 상태부터 확립한다.
             runCatching { sw.prepare() }
                 .onFailure { diag?.logError("preference_prepare", it) }
@@ -452,7 +449,7 @@ class RoutingForegroundService : Service() {
             reconcileWatchdog(sw, shell)
         }
 
-        Log.i(TAG, "감지+판정+기본망 선호 계층 기동 완료")
+        Log.i(TAG, "감지+판정+tether 경로 계층 기동 완료")
     }
 
     /** Tether callback과 stopDetection의 check/start/stop을 같은 lock에서 직렬화해 orphan probe를 막는다. */
@@ -580,13 +577,8 @@ class RoutingForegroundService : Service() {
         }
     }
 
-    /** 기본망 전환 이벤트 → DetectionState/JSONL. */
+    /** tether 경로 전환 이벤트 → DetectionState/JSONL. */
     private fun onPreferenceSwitchEvent(ev: PreferenceSwitchEvent) {
-        when (ev) {
-            is PreferenceSwitchEvent.ReapplyStorm -> DetectionState.updateReapplyStorm(true)
-            is PreferenceSwitchEvent.Reapplied -> if (!ev.storm) DetectionState.updateReapplyStorm(false)
-            else -> {}
-        }
         diag?.log(DiagCategory.SWITCH, DiagFields.switchLevel(ev), DiagFields.switch(ev))
         Log.i(TAG, "PreferenceSwitchEvent: $ev")
     }
@@ -627,7 +619,7 @@ class RoutingForegroundService : Service() {
         )
     }
 
-    /** `cmd wifi` score surface와 `ip rule` 검증 surface를 시작 시 1회 확인한다. */
+    /** root `ip rule` surface를 시작 시 1회 확인한다. */
     private suspend fun checkPreferenceCapabilities(
         shell: dev.jsketi.adaptiverouting.data.root.RootShell,
     ): PreferenceCapabilities =
@@ -635,7 +627,7 @@ class RoutingForegroundService : Service() {
             dev.jsketi.adaptiverouting.data.root.BinaryResolver.resolve(shell)
         }
 
-    /** 부팅 리시버가 호출하는 최소 원복 경로. 감지 계층을 띄우지 않고 score와 구형 규칙만 정리한다. */
+    /** 부팅 리시버가 호출하는 최소 원복 경로. 앱 소유/구형 규칙만 정리한다. */
     private fun restoreFailsafeAndStop(startId: Int) {
         if (serviceScope != null) return
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -644,11 +636,11 @@ class RoutingForegroundService : Service() {
             val su = SuRootShell()
             val shell = diag?.let { LoggingRootShell(su, it, verbose = { DetectionState.diagVerbose.value }) } ?: su
             runCatching {
-                shell.exec(NetworkPreferenceCommands.restoreDefault())
+                val legacyScoreLease = File(filesDir, "wifi_score_failsafe.lease")
+                legacyScoreLease.delete()
                 val links = shell.exec(NetworkPreferenceCommands.linkShow()).stdout
                 val tether = TetherDetect.pickTether(TetherDetect.parseIpLink(links))
                 NetworkPreferenceCommands.legacyCleanup(tether).forEach { shell.exec(it) }
-                File(filesDir, "wifi_score_failsafe.lease").delete()
             }.onFailure { Log.w(TAG, "부팅 failsafe 원복 실패: ${it.message}") }
             su.close()
             serviceScope = null
@@ -656,7 +648,7 @@ class RoutingForegroundService : Service() {
         }
     }
 
-    /** 감지+판정 계층 정리. 정상 종료는 항상 Android 기본망 선택으로 복귀한다. */
+    /** 감지+판정 계층 정리. 정상 종료는 앱 소유 tether capture를 제거한다. */
     private fun stopDetection() {
         if (!started) return
         started = false
@@ -664,7 +656,7 @@ class RoutingForegroundService : Service() {
         stopBondingPhase0()
         switcher?.let { sw ->
             runCatching { runBlocking(Dispatchers.IO) { sw.restoreDefault() } }
-                .onFailure { Log.w(TAG, "기본망 원복 실패(lease failsafe 대기): ${it.message}") }
+                .onFailure { Log.w(TAG, "tether 경로 원복 실패(failsafe 대기): ${it.message}") }
         }
         switcher = null
         tetherController?.stop(); tetherController = null
@@ -677,7 +669,7 @@ class RoutingForegroundService : Service() {
         warmKeeper?.stop(); warmKeeper = null
         rootShell?.close(); rootShell = null
         DetectionState.reset()
-        Log.i(TAG, "감지+판정+기본망 선호 계층 정리 완료")
+        Log.i(TAG, "감지+판정+tether 경로 계층 정리 완료")
     }
 
     private fun startAsForeground() {
@@ -771,7 +763,7 @@ class RoutingForegroundService : Service() {
             context.startService(intent)
         }
 
-        /** 실전환(root) 활성 토글. OFF 시 WiFi score override를 즉시 reset한다. */
+        /** 실전환(root) 활성 토글. OFF 시 앱 소유 tether capture를 즉시 제거한다. */
         fun setRealSwitch(context: Context, enabled: Boolean) {
             val intent = Intent(context, RoutingForegroundService::class.java).apply {
                 action = ACTION_SET_REAL_SWITCH
@@ -780,7 +772,7 @@ class RoutingForegroundService : Service() {
             context.startService(intent)
         }
 
-        /** 원복 인텐트. Android 기본 scorer 복구 + 구형 S1 규칙 청소. */
+        /** 원복 인텐트. 앱 소유 tether capture + 구형 S1 규칙 청소. */
         fun requestTeardown(context: Context) {
             val intent = Intent(context, RoutingForegroundService::class.java).apply {
                 action = ACTION_TEARDOWN
@@ -797,7 +789,7 @@ class RoutingForegroundService : Service() {
             context.startService(intent)
         }
 
-        /** 부팅 시 stale score override/구형 규칙을 fail-open 상태로 되돌리는 짧은 foreground 작업. */
+        /** 부팅 시 앱 소유/구형 규칙을 fail-open 상태로 되돌리는 짧은 foreground 작업. */
         fun restoreDefaultAfterBoot(context: Context) {
             val intent = Intent(context, RoutingForegroundService::class.java).apply {
                 action = ACTION_FAILSAFE_RESTORE

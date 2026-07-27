@@ -83,7 +83,7 @@ object DetectionState {
     val realSwitchEnabled: StateFlow<Boolean> = _realSwitchEnabled.asStateFlow()
 
     private val _preferenceControlAvailable = MutableStateFlow(false)
-    /** 현 빌드/OEM에서 `cmd wifi set/reset-connected-score` surface를 사용할 수 있는지. */
+    /** 현 빌드/기기에서 root policy routing surface를 사용할 수 있는지. */
     val preferenceControlAvailable: StateFlow<Boolean> = _preferenceControlAvailable.asStateFlow()
 
     // ── 진단 로깅 (지침: 진단 로거 verbose 토글 + 로그 사용량 표시) ──

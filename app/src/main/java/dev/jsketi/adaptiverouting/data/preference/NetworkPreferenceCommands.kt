@@ -2,12 +2,8 @@ package dev.jsketi.adaptiverouting.data.preference
 
 /** root 셸 명령 생성. 외부 문자열은 화이트리스트를 통과한 뒤에만 삽입한다. */
 object NetworkPreferenceCommands {
-    const val CELLULAR_WIFI_SCORE = 0
     const val NETD_TETHER_RULE_PRIORITY = 21_000
 
-    fun forceCellular(): String = "cmd wifi set-connected-score $CELLULAR_WIFI_SCORE"
-    fun restoreDefault(): String = "cmd wifi reset-connected-score"
-    fun wifiHelp(): String = "cmd wifi help"
     fun ipRuleShow(): String = "ip rule show"
     fun linkShow(): String = "ip -o link show"
     fun commandExists(binary: String): String {
@@ -24,15 +20,6 @@ object NetworkPreferenceCommands {
      * 프로세스와 독립된 root 작업. lease 토큰이 만료 시점까지 그대로면 WiFi scorer를 원복한다.
      * 토큰·경로는 앱 내부 생성값만 받고 엄격히 제한한다.
      */
-    fun armFailsafe(leaseFile: String, token: String, leaseMs: Long): String {
-        val path = requirePath(leaseFile)
-        require(token.matches(Regex("[a-f0-9]{32}"))) { "허용되지 않은 lease 토큰" }
-        require(leaseMs in 10_000L..600_000L) { "lease 범위 밖: $leaseMs" }
-        val seconds = (leaseMs + 999L) / 1_000L
-        return "nohup sh -c 'sleep $seconds; [ \"\$(cat $path 2>/dev/null)\" = \"$token\" ] && " +
-            "cmd wifi reset-connected-score' >/dev/null 2>&1 &"
-    }
-
     /** 구형 S1 구현의 앱 소유 규칙·체인을 제거한다. 실패는 호출부에서 멱등 청소로 취급한다. */
     fun legacyCleanup(tetherIface: String?): List<String> {
         val commands = mutableListOf(
@@ -69,10 +56,4 @@ object NetworkPreferenceCommands {
         return value
     }
 
-    private fun requirePath(value: String): String {
-        require(value.matches(Regex("/[A-Za-z0-9_./-]{1,240}")) && ".." !in value) {
-            "허용되지 않은 경로"
-        }
-        return value
-    }
 }

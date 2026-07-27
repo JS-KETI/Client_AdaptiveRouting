@@ -3,9 +3,11 @@ package dev.jsketi.adaptiverouting.data.preference
 import dev.jsketi.adaptiverouting.domain.model.NetworkPath
 
 /**
- * Short-lived, app-owned IPv4 forwarding bridge used only while Android netd moves the stock
- * tethering upstream. Implementations must fail open: an unavailable or failed bridge must leave
- * the stock pref-21000 tethering rule usable.
+ * App-owned IPv4 path for tether-originated traffic.
+ *
+ * The selected path remains captured while routing is enabled; it is not coupled to the phone's
+ * global default network or Android netd's stock tether-upstream convergence. Implementations must
+ * fail open so an unavailable path leaves the stock pref-21000 tethering rule usable.
  */
 interface TetherFastPath {
     /** Prepare dormant route/NAT/forwarding objects without capturing tether traffic. */
@@ -14,7 +16,7 @@ interface TetherFastPath {
     /** Atomically capture tether traffic onto [target] after all supporting objects are ready. */
     suspend fun activate(target: NetworkPath): TetherFastPathActivation
 
-    /** Stop capturing first, then unlink temporary packet-processing chains. */
+    /** Stop capturing first, then unlink app-owned packet-processing chains. */
     suspend fun release(): Boolean
 
     /** Remove all app-owned state. Safe to call after a previous process crash. */

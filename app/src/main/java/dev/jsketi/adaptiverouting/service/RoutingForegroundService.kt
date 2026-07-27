@@ -368,17 +368,17 @@ class RoutingForegroundService : Service() {
             timeoutStreaks = { adp.timeoutStreaks() },
             osDefaultPath = warm.osDefaultPath,
             estimatorOnSwitched = { ts -> adp.onSwitched(ts) },
-            // 전파 자체가 10~20초이므로 복귀·재시도·재전환은 기존 S1보다 보수적으로 운용한다.
-            // 짧은 τ 예측 코어는 변경하지 않고 L2 dwell만 줄여 정상상태 우위 전환을 일찍 시작한다.
+            // 테더 트래픽은 pref-20900/table-900으로 직접 커밋하므로 예전 netd 전파(10~20초)
+            // 대기를 적용하지 않는다. 짧은 anti-flap만 유지하고 강한 WiFi는 빠르게 복귀시킨다.
             config = FsmConfig(
-                wifiReturnDebounceMs = 5_000L,
-                wifiReturnSustainMs = 15_000L,
-                fleeHoldoffMs = 60_000L,
-                fastReturnSustainMs = 10_000L,
-                switchSuppressMs = 15_000L,
+                wifiReturnDebounceMs = 3_000L,
+                wifiReturnSustainMs = 7_000L,
+                fleeHoldoffMs = 30_000L,
+                fastReturnSustainMs = 1_000L,
+                switchSuppressMs = 3_000L,
                 dwellMs = 2_000L,
-                backoffMs = listOf(5_000L, 10_000L, 20_000L),
-                lockoutMs = 60_000L,
+                backoffMs = listOf(1_000L, 2_000L, 4_000L),
+                lockoutMs = 30_000L,
             ),
             switchExecutor = { decision -> executor.invoke(decision) },
             // 진단 DECISION 훅(지침 §2): 새 결정/전이 이벤트를 파일 로거로. 기존 링버퍼(StateFlow)는 그대로 유지·추가만.

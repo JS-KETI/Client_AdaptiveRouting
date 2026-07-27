@@ -60,6 +60,9 @@ class RootTetherFastPath(
         // Keep the last dual-leg snapshot while one upstream is disappearing. Rebuilding here
         // would discard the just-lost leg before the FSM can atomically select the survivor.
         val previous = prepared
+        if (previous != null && isStrictExtension(previous, current)) {
+            if (!extendPrepared(previous, current)) return
+        }
         if (previous != null &&
             previous.tether == current.tether &&
             (current.wifi == null || current.cellular == null)
@@ -86,6 +89,48 @@ class RootTetherFastPath(
             armFailsafe(current.tether)
         }
     }
+
+    /**
+     * Adds a newly available leg to dormant/active chains without touching capture or the selected
+     * table-900 route. Existing tether traffic therefore stays on the verified active leg.
+     */
+    private suspend fun extendPrepared(previous: Prepared, current: Prepared): Boolean {
+        val added = buildList {
+            if (previous.wifi == null) current.wifi?.let { add(it) }
+            if (previous.cellular == null) current.cellular?.let { add(it) }
+        }
+        val commands = buildList {
+            added.forEach { upstream ->
+                add(TetherFastPathCommands.natMasquerade(upstream.iface))
+                add(TetherFastPathCommands.forwardOut(current.tether, upstream.iface))
+                add(TetherFastPathCommands.forwardBack(current.tether, upstream.iface))
+            }
+            if (previous.cellular == null) {
+                current.cellular?.let { add(TetherFastPathCommands.mssClamp(it.iface)) }
+            }
+        }
+        if (!execAll(commands)) {
+            unavailable("new upstream chain extension failed; active path retained")
+            return false
+        }
+        prepared = current
+        lastUnavailableDetail = null
+        onEvent(
+            PreferenceSwitchEvent.FastPath(
+                "Extended",
+                activeTarget,
+                added.joinToString(separator = ",") { it.iface },
+            ),
+        )
+        return true
+    }
+
+    private fun isStrictExtension(previous: Prepared, current: Prepared): Boolean =
+        previous.tether == current.tether &&
+            (previous.wifi == null || previous.wifi == current.wifi) &&
+            (previous.cellular == null || previous.cellular == current.cellular) &&
+            ((previous.wifi == null && current.wifi != null) ||
+                (previous.cellular == null && current.cellular != null))
 
     override suspend fun activate(target: NetworkPath): TetherFastPathActivation {
         val inputs = activationInputs(target)

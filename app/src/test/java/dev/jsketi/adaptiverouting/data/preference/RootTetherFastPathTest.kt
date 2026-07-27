@@ -96,6 +96,32 @@ class RootTetherFastPathTest {
     }
 
     @Test
+    fun `new wifi leg extends an active cellular path without releasing capture`() = runBlocking {
+        val state = ShellState()
+        var wifiPresent = false
+        val shell = fastPathShell(state, bpfEnabled = false)
+        val fastPath = fastPath(shell) { path ->
+            when (path) {
+                NetworkPath.WIFI -> WIFI.takeIf { wifiPresent }
+                NetworkPath.CELLULAR -> CELLULAR
+            }
+        }
+        assertTrue(fastPath.activate(NetworkPath.CELLULAR).active)
+        val start = shell.executed.size
+
+        wifiPresent = true
+        fastPath.reconcile()
+        val extension = shell.executed.drop(start)
+
+        assertFalse(extension.contains(TetherFastPathCommands.captureRuleDelete(TETHER)))
+        assertFalse(extension.contains(TetherFastPathCommands.activeRouteFlush()))
+        assertTrue(extension.contains(TetherFastPathCommands.natMasquerade(WIFI.iface)))
+        assertTrue(extension.contains(TetherFastPathCommands.forwardOut(TETHER, WIFI.iface)))
+        assertTrue(state.captureInstalled)
+        assertTrue(state.routeIface == CELLULAR.iface)
+    }
+
+    @Test
     fun `enabled tether bpf refuses the app owned capture path`() = runBlocking {
         val state = ShellState()
         val shell = fastPathShell(state, bpfEnabled = true)

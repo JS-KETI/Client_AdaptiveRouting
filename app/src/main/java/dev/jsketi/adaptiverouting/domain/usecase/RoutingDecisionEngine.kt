@@ -28,7 +28,7 @@ import dev.jsketi.adaptiverouting.domain.model.NetworkPath
  * (1s 폴 재평가 — 단발 실패로 sustain 리셋하되 계속 감시, 영구 고착 금지) + flee 후 30s holdoff ∧ S_wifi − S_cell ≥ H.
  *
  * ### fast-return (WiFi 우세 복귀, §A6.3·산출물 B §6.4 비대칭)
- * 위 보수 게이트 **앞단**에, WiFi 가 강함(score≥fastReturnScore·detector OK)·빠름(timeoutStreak 0)·워밍업이면
+ * 위 보수 게이트 **앞단**에, WiFi 가 강함(score≥fastReturnScore·detector OK)·빠름(timeoutStreak 0)이면
  * 30s holdoff·7s sustain 을 우회하고 fastReturnSustainMs(기본 3s)만에 복귀하는 예외 경로. 강함+빠름을 둘 다
  * 요구해 RSSI 만 회복된 간섭 이탈은 배제(핑퐁 방지). 전환 직후 억제창(3s)은 이 경로에도 동일 적용.
  *
@@ -379,8 +379,8 @@ class RoutingDecisionEngine(
      * CELL_ACTIVE 트리거 평가(§6.3 복귀 게이트, 예측 미사용). **두 경로가 공존**한다.
      *
      * ### 1) fast-return — WiFi 우세 복귀(신규, §A6.3·산출물 B §6.4 비대칭)
-     * 보수 게이트 **앞단**에서, WiFi 가 **강하고(score≥fastReturnScore·detector OK)·빠르고(timeoutStreak==0 =
-     * 프로브 정상)·워밍업**됐으면 30s holdoff 와 7s sustain 을 **우회**하고 fastReturnSustainMs(기본 3s)만에
+     * 보수 게이트 **앞단**에서, WiFi 가 **강하고(score≥fastReturnScore·detector OK)·빠르면(timeoutStreak==0 =
+     * 프로브 정상)** 30s holdoff 와 7s sustain 을 **우회**하고 fastReturnSustainMs(기본 3s)만에
      * 복귀한다. 실기기 로그에서 WiFi 가 아주 강해져도(-35dBm·score 90+) 총 ~40s(30s holdoff + 3s debounce +
      * 7s sustain) 걸려 "복귀가 안 된다"고 체감된 문제를 해소한다.
      *
@@ -408,10 +408,9 @@ class RoutingDecisionEngine(
         // 전환 직후 3s 억제창(§6.4)은 fast-return·보수 경로 모두에 선적용 — 전환 직후 3초 내 재발화 금지(최소 anti-flap).
         if (now < suppressUntilMs) { resetReturnTimers(); return null }
 
-        // ── (1) fast-return: WiFi 우세 복귀 — 강함+빠름+워밍업 결정적일 때만 holdoff·7s sustain 우회(§B6.4 상충 없음) ──
+        // ── (1) fast-return: WiFi 우세 복귀 — 강함+빠름이 결정적일 때만 holdoff·7s sustain 우회(§B6.4 상충 없음) ──
         val wifiDecisive =
             wifi.handlePresent &&
-                wifi.warmedUp &&                                 // 전 채널 워밍업 완료(§B3.3)
                 wifi.detector == DetectorLevel.OK &&             // 강함: 백스톱 히스테리시스 USABLE 등가
                 wifi.timeoutStreak == 0 &&                       // 빠름: 프로브 정상(간섭 잔존 배제 → 핑퐁 방지)
                 wifi.score >= config.fastReturnScore &&          // 강함+빠름 복합 절대 문턱(§B9.2)

@@ -605,8 +605,8 @@ class RoutingDecisionEngineTest {
         val suppressEnd = fleeAt + cfg.switchSuppressMs        // 4300 — 억제창 종료
         val holdoffEnd = fleeAt + cfg.fleeHoldoffMs            // 31300 — 보수 holdoff 종료
 
-        // decisive WiFi: 강함(score 88·OK)·빠름(streak 0)·워밍업, 셀 60 대비 ΔS +28(≥fastReturnMargin 10).
-        val w = snap(DetectorLevel.OK, score = 88, warmedUp = true, streak = 0)
+        // bound probe·점수·detector가 이미 결정적이면 estimator 전체 워밍업은 기다리지 않는다.
+        val w = snap(DetectorLevel.OK, score = 88, warmedUp = false, streak = 0)
         val c = snap(DetectorLevel.OK, score = 60)
 
         var fireAt = -1L

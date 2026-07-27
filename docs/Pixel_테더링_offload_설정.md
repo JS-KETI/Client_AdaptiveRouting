@@ -1,5 +1,7 @@
 # Pixel USB 테더링 offload 설정
 
+신규 테스터용 최소 절차는 [실기기_전환_테스트_빠른_시작.md](실기기_전환_테스트_빠른_시작.md)를 따른다.
+
 ## 적용 이유
 
 이 앱의 빠른 테더링 전환 경로는 USB 입력 패킷을 `ip rule pref 20900`과
@@ -28,7 +30,8 @@ device_config put connectivity override_tether_enable_bpf_offload false
 ```
 
 이 키는 `Settings.Global`이 아니라 DeviceConfig의 `connectivity` 네임스페이스에
-있다. 값은 기기 전체 테더링에 적용되며 재부팅 후에도 유지된다.
+있다. 값은 기기 전체 테더링에 적용된다. 로컬 저장값은 재부팅 후에도 남지만
+DeviceConfig 원격 동기화가 수동 테스트 값을 지워 다시 `null`로 만들 수 있다.
 
 다음 hardware offload 설정은 이번 조치 전부터 이미 `1`이었다.
 
@@ -44,7 +47,51 @@ Settings.Global tether_offload_disabled=1
 앱의 iptables fast-path에는 둘 다 비활성 상태가 필요하다. 처리량 감소 및
 CPU·발열·배터리 사용 증가 가능성이 있으므로 일반 사용자에게 숨겨서 적용하면 안 된다.
 
+## 전용 테스트 기기에서 값 고정
+
+2026-07-27 재시험 전에 `override_tether_enable_bpf_offload`가 `false`에서 `null`로
+돌아간 사례가 확인됐다. 당시 DeviceConfig 동기화 상태는 `none`이었다. Android 공식
+문서에서도 장시간 수동 테스트 중 원격 flag 동기화가 로컬 값을 초기화할 수 있다고
+설명한다.
+
+루팅된 **전용 개발·시험 기기**에서만 다음 순서로 동기화를 고정한다.
+
+```powershell
+adb shell su -c "cmd device_config set_sync_disabled_for_tests persistent"
+adb shell su -c "device_config put connectivity override_tether_enable_bpf_offload false"
+adb shell su -c "settings put global tether_offload_disabled 1"
+adb reboot
+```
+
+재부팅 후 기대값은 다음과 같다.
+
+```powershell
+adb shell su -c "cmd device_config get_sync_disabled_for_tests"
+adb shell su -c "device_config get connectivity override_tether_enable_bpf_offload"
+adb shell settings get global tether_offload_disabled
+```
+
+```text
+persistent
+false
+1
+```
+
+`set_sync_disabled_for_tests persistent`는 `connectivity` 한 항목이 아니라 기기 전체
+DeviceConfig 동기화를 중지한다. 따라서 개인용·일반 배포 기기에는 적용하지 않는다.
+일반 기기에서는 앱 시작 시 두 offload 값을 검사하고 조건이 맞지 않으면 전환을
+거부하면서 재설정·재부팅을 안내하는 방식이 안전하다.
+
+- Android DeviceConfig 동기화 설명:
+  <https://source.android.com/docs/core/connect/time#configure_a_device_using_the_device_config_service>
+- Tethering BPF override 구현:
+  <https://android.googlesource.com/platform/packages/modules/Connectivity/+/69b176143f05dd07864b25c9bc6d867a5e1144c2/Tethering/src/com/android/networkstack/tethering/TetheringConfiguration.java>
+
 ## 반영 및 확인
+
+새 테스트 기기, 공장 초기화된 기기 또는 OS 업데이트가 적용된 기기는 아래 확인을
+생략하지 않는다. Pixel 8a 외 기기에서는 동일 필드가 없거나 OEM 테더링 구현이 다를
+수 있으므로 기대값과 실제 데이터 경로를 모두 확인하기 전에는 지원 기기로 판정하지 않는다.
 
 DeviceConfig 변경 직후 구성값은 `enableBpfOffload: false`로 바뀌었지만 이미 생성된
 NetworkStack 런타임의 `mIsBpfEnabled`는 계속 `true`였다. 정상 재부팅으로 런타임을
@@ -85,9 +132,11 @@ Hardware offload: Offload disabled
 ## 원복
 
 BPF override를 Android 기본값으로 되돌리려면 다음 명령을 실행하고 정상 재부팅한다.
+위의 `persistent` 동기화 고정을 사용했다면 동기화도 함께 복원한다.
 
 ```powershell
 adb shell su -c "device_config delete connectivity override_tether_enable_bpf_offload"
+adb shell su -c "cmd device_config set_sync_disabled_for_tests none"
 ```
 
 hardware offload까지 Android 기본값으로 되돌리려는 경우에만 다음 명령을 추가한다.
@@ -96,6 +145,8 @@ hardware offload까지 Android 기본값으로 되돌리려는 경우에만 다�
 ```powershell
 adb shell su -c "settings delete global tether_offload_disabled"
 ```
+
+마지막으로 `adb reboot`를 실행하고 Android 기본 동작으로 복귀했는지 확인한다.
 
 ## 앱 구현 원칙
 

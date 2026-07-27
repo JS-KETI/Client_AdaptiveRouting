@@ -63,12 +63,11 @@ class RootTetherFastPath(
     override suspend fun activate(target: NetworkPath): TetherFastPathActivation {
         val inputs = activationInputs(target)
             ?: return unavailable("tether or dual upstream is not ready")
-        offloadGate()?.let { return unavailable(it) }
-        if (prepared != inputs) {
-            teardown()
-            if (!prepareDormant(inputs)) {
-                return TetherFastPathActivation(false, lastUnavailableDetail ?: "prepare failed")
-            }
+        // Android tethering may rebuild iptables and remove dormant app chains while changing its
+        // upstream. Recreate them immediately before cutover even when the logical snapshot did
+        // not change; the final capture rule is still installed only after this succeeds.
+        if (!prepareDormant(inputs)) {
+            return TetherFastPathActivation(false, lastUnavailableDetail ?: "prepare failed")
         }
         if (!armFailsafe(inputs.tether)) return unavailable("failsafe lease could not be armed")
 

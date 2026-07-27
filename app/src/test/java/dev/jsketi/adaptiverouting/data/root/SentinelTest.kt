@@ -15,9 +15,14 @@ import org.junit.Test
 class SentinelTest {
 
     @Test
-    fun `wrap 은 세미콜론으로 이어 원명령 실패해도 RC 회수`() {
-        // && 가 아니라 ; 여야 원명령 실패 시에도 echo 가 실행돼 경계·RC 를 회수한다.
-        assertEquals("ip route get 8.8.8.8; echo __RC_7_\$?", Sentinel.wrap("ip route get 8.8.8.8", 7))
+    fun `wrap 은 줄바꿈으로 이어 원명령 실패해도 RC 회수`() {
+        // && 가 아니라 줄바꿈이어야 원명령 실패 시에도 echo 가 실행돼 경계·RC 를 회수한다.
+        assertEquals("ip route get 8.8.8.8\necho __RC_7_\$?", Sentinel.wrap("ip route get 8.8.8.8", 7))
+    }
+
+    @Test
+    fun `wrap 은 백그라운드 명령 뒤에 잘못된 ampersand semicolon을 만들지 않는다`() {
+        assertEquals("sleep 1 &\necho __RC_8_\$?", Sentinel.wrap("sleep 1 &", 8))
     }
 
     @Test

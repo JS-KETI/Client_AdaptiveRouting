@@ -17,14 +17,16 @@ object Sentinel {
 
     /**
      * 명령 래핑 문자열 생성(§7.7). 원명령 실행 후 sentinel echo 를 붙인다:
-     * `<cmd>` 실행 → `echo __RC_<nonce>_$?`.
+     * `<cmd>` 실행 → 다음 줄에서 `echo __RC_<nonce>_$?`.
      *
-     * `$?` 는 **원명령의 종료코드**를 잡아야 하므로 세미콜론(`;`)으로 잇는다(`&&`는 실패 시 echo 를 건너뛴다).
-     * 원명령이 실패해도 sentinel 은 반드시 방출되어 경계·RC 를 회수한다.
+     * `$?` 는 **원명령의 종료코드**를 잡아야 하므로 줄바꿈으로 잇는다(`&&`는 실패 시 echo 를 건너뛴다).
+     * 세미콜론은 `&`로 끝나는 백그라운드 명령 뒤에서 Android sh의 `&;` 구문 오류를 만들 수 있다.
+     * 줄바꿈은 일반 명령과 백그라운드 명령 모두에서 명령 구분자로 동작하고, 원명령이 실패해도
+     * sentinel 을 반드시 방출한다.
      *
      * @param cmd   원명령(호출부의 고정 템플릿·화이트리스트로 생성). @param nonce 명령별 고유 nonce.
      */
-    fun wrap(cmd: String, nonce: Long): String = "$cmd; echo $PREFIX${nonce}_\$?"
+    fun wrap(cmd: String, nonce: Long): String = "$cmd\necho $PREFIX${nonce}_\$?"
 
     /** 이 줄이 [nonce] 의 sentinel 마커인지 판정. */
     fun isMarker(line: String, nonce: Long): Boolean =

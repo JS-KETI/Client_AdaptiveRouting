@@ -26,6 +26,7 @@ class RootTetherFastPathTest {
         assertTrue(fastPath.activate(NetworkPath.CELLULAR).active)
         val activation = shell.executed.drop(start)
 
+        assertTrue(activation.contains(TetherFastPathCommands.natCreate()))
         assertTrue(
             activation.indexOfFirst { it == TetherFastPathCommands.routeReplace(CELLULAR) } <
                 activation.indexOfFirst { it == TetherFastPathCommands.captureRuleAdd(TETHER) },

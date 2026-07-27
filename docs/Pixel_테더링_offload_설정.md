@@ -68,7 +68,19 @@ Hardware offload: Offload disabled
 
 2026-07-27 직접 NetworkStack 프로세스만 재시작하는 검증도 시도했으나 USB 테더링과
 ADB가 함께 내려간 뒤 즉시 복구되지 않았다. 이 방법은 앱에서 자동 실행하지 않는다.
-현재 결과는 `ADB 재연결 후 확인 필요`이며 성공으로 판정하지 않았다.
+
+이후 사용자가 기기를 정상 재부팅했고 다음 값을 실측해 설정 반영을 확인했다.
+
+```text
+enableBpfOffload: false
+mIsBpfEnabled: false
+BPF offload: Polling not started
+Hardware offload: Offload disabled
+```
+
+재부팅 전후 `boot_id`가 변경됐고 NetworkStack도 새 PID로 생성됐다. offload 준비
+단계는 `PASS`이며, 앱의 실제 `pref 20900`/table `900` 활성화와 PC 전환 단절시간은
+별도 실기기 전환 테스트로 확인한다.
 
 ## 원복
 
